@@ -396,7 +396,7 @@ test('the runtime wires a non-blocking bot conversation', async () => {
   )
   assert.match(
     runtime,
-    /if \(value\.conversationOnly\) contexts\.push\(await this\.botStateContext\(session\.sessionId\)\)/,
+    /if \(value\.conversationOnly\)\s*contexts\.push\(\s*await waitWithSignal\(\s*this\.botStateContext\(session\.sessionId\),\s*prepareAdmission\?\.controller\.signal,/,
   )
   // 收尾等这一轮放下运行标记之后再排：这时交回来的完成通知不会 steer 进已结束的一轮而丢掉。
   assert.match(

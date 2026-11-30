@@ -160,6 +160,26 @@ test('a running side chat survives expiration and gets a new idle period when th
   assert.deepEqual(f.deleted, [session.id])
 })
 
+test('a cancelled side-chat reservation is released even while the first save is pending', async () => {
+  const f = fixture()
+  const { session } = await f.service.get('parent', { create: true })
+  const gate = deferred()
+  f.service.saveMetadata = () => gate.promise
+  const controller = new AbortController()
+  const pending = f.service.beginRun(session.id, controller.signal)
+  assert.equal(f.service.reservations.get(session.id), 1)
+  controller.abort()
+  assert.equal(f.service.reservations.has(session.id), false)
+  const retry = f.service.beginRun(session.id)
+  gate.resolve()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(f.service.reservations.get(session.id), 1)
+  await (
+    await retry
+  )()
+  assert.equal(f.service.reservations.has(session.id), false)
+})
+
 test('active child agents protect expired side chats until they settle', async () => {
   const f = fixture()
   const { session } = await f.service.get('parent', { create: true })

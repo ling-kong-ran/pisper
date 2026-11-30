@@ -1452,7 +1452,7 @@ export class SessionLifecycle {
   }
 
   // 获取或创建会话运行时：优先活动缓存，其次待物化，再磁盘恢复，最后按选项新建。
-  async getOrCreateSession(id, { createIfMissing = true } = {}) {
+  async getOrCreateSession(id, { createIfMissing = true, signal } = {}) {
     const state = this.getRuntimeState()
     if (id && this.sessions.has(id)) {
       const current = this.sessions.get(id)
@@ -1468,9 +1468,11 @@ export class SessionLifecycle {
     }
     if (id && this.pendingSessions.has(id)) {
       const pending = this.pendingSessions.get(id)
-      this.pendingSessions.delete(id)
+      if (!signal) this.pendingSessions.delete(id)
       try {
-        const value = await this.createSessionRuntime(pending.manager, pending.name)
+        const value = await this.createSessionRuntime(pending.manager, pending.name, signal)
+        signal?.throwIfAborted()
+        if (this.pendingSessions.get(id) === pending) this.pendingSessions.delete(id)
         value.created = pending.created
         value.modified = pending.modified
         // 第一次 prompt 已将会话写盘；把最新信息增量插入存储会话缓存，使该
@@ -1493,16 +1495,21 @@ export class SessionLifecycle {
         })
         return value
       } catch (error) {
-        this.pendingSessions.set(id, pending)
+        if (!signal) this.pendingSessions.set(id, pending)
         throw error
       }
     }
     if (id) {
       const info = await this.findSessionInfo(id)
-      if (info) return this.createSessionRuntime(this.openStoredSession(info.path))
+      if (info)
+        return this.createSessionRuntime(this.openStoredSession(info.path), undefined, signal)
     }
     if (!createIfMissing) return null
-    return this.createSessionRuntime(SessionManager.create(this.cwd, this.sessionDir))
+    return this.createSessionRuntime(
+      SessionManager.create(this.cwd, this.sessionDir),
+      undefined,
+      signal,
+    )
   }
 
   // 中止会话运行：先持久化目标/Team 终态，再终止子 Agent 和引擎会话。
@@ -1517,7 +1524,8 @@ export class SessionLifecycle {
     const goal = this.getGoals().get(id)
     const team = this.getTeamWorkflows?.().get?.(id)
     // 准备阶段的运行还没有 live：记下停止，开跑前由 runSessionPrompt 收尾。
-    const starting = this.startingRuns.get(id)
+    const starting =
+      this.startingRuns.get(id) || (value?.prepareGeneration?.cancel && value.prepareGeneration)
     if (starting) starting.aborted = true
     const known = Boolean(value || live || goal || team || starting)
     if (value) {
@@ -1547,6 +1555,7 @@ export class SessionLifecycle {
       live.currentActivity = null
     }
     if (!value) {
+      starting?.cancel?.()
       this.invalidateProjection(id)
       return known
     }
@@ -1555,6 +1564,7 @@ export class SessionLifecycle {
     try {
       void Promise.resolve(value.session.abort()).catch(() => {})
     } catch {}
+    starting?.cancel?.()
     this.invalidateProjection(id)
     return true
   }

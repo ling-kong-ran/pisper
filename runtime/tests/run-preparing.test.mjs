@@ -205,6 +205,74 @@ test('the start deadline stops once the model request begins', async (t) => {
   assert.equal(runtime.streamProjection.sessionStreaming(id), false)
 })
 
+test('a timed-out attachment cannot consume input queued for the retry', async (t) => {
+  const id = 'session-late-attachment'
+  const { runtime, value, ready } = await preparingFixture(t, id)
+  ready.resolve()
+  runtime.runSessionPrompt = AgentRuntimeService.prototype.runSessionPrompt
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const preparing = Promise.withResolvers()
+  runtime.runStartTimeoutMs = 250
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const oldEvents = []
+  const queued = []
+  Object.assign(value.session, {
+    agent: { state: { systemPrompt: '' } },
+    messages: [{ role: 'user', content: 'earlier', timestamp: 1 }],
+    subscribe: () => () => {},
+    getActiveToolNames: () => [],
+    clearQueue: () => {
+      queued.length = 0
+    },
+    prompt: async (message) => {
+      assert.equal(message, 'retry')
+      entered.resolve()
+      await second.promise
+    },
+  })
+  let calls = 0
+  runtime.preparePromptAttachments = async () => {
+    if (++calls === 1) {
+      preparing.resolve()
+      await first.promise
+    }
+    return { images: [], contexts: [] }
+  }
+  const failed = assert.rejects(
+    runtime.streamPrompt({ sessionId: id, message: 'first', send: (e) => oldEvents.push(e) }),
+    { code: 'timeout' },
+  )
+  await preparing.promise
+  t.mock.timers.tick(250)
+  await failed
+  assert.equal(calls, 1)
+  const retry = runtime.streamPrompt({ sessionId: id, message: 'retry', send: () => {} })
+  try {
+    await Promise.race([entered.promise, retry])
+    queued.push('follow-up')
+    first.resolve()
+    await new Promise(setImmediate)
+    assert.deepEqual(queued, ['follow-up'])
+    assert.equal(value.runActive, true)
+    assert.ok(!oldEvents.includes('error'))
+  } finally {
+    first.resolve()
+    second.resolve()
+    await retry
+  }
+})
+
+test('anonymous chat preparation also has a deadline', async (t) => {
+  const { runtime } = await preparingFixture(t, 'generated-id')
+  runtime.runStartTimeoutMs = 10
+  await assert.rejects(runtime.streamPrompt({ message: 'hello', send: () => {} }), {
+    code: 'timeout',
+  })
+  assert.equal(runtime.liveSessions.has(''), false)
+})
+
 test('a failed preparation clears the running state', async (t) => {
   const id = 'session-preparing-fails'
   const { runtime } = await preparingFixture(t, id)

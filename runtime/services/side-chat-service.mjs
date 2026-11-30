@@ -187,25 +187,33 @@ export class SideChatService {
     await this.saveMetadata()
   }
 
-  /** @param {string} id @returns {Promise<(() => Promise<void>) | null>} */
-  async beginRun(id) {
+  /** @param {string} id @param {AbortSignal} [signal] @returns {Promise<(() => Promise<void>) | null>} */
+  async beginRun(id, signal) {
     if (!this.isSideChat(id)) return null
     this.assertAvailable(id)
     if (this.closed) throw new SideChatError('runtime_stopping', 'Runtime is stopping.', 503)
     // 在任何异步装配之前预留，防止清理器与首次发送同时取得同一个会话。
     this.reservations.set(id, (this.reservations.get(id) || 0) + 1)
+    let released = false
     const release = () => {
+      if (released) return
+      released = true
+      signal?.removeEventListener('abort', release)
       const count = (this.reservations.get(id) || 1) - 1
       if (count) this.reservations.set(id, count)
       else this.reservations.delete(id)
     }
+    signal?.addEventListener('abort', release, { once: true })
     try {
+      signal?.throwIfAborted()
       await this.touch(id)
+      signal?.throwIfAborted()
     } catch (error) {
       release()
       throw error
     }
     return async () => {
+      if (released) return
       try {
         await this.touch(id)
       } finally {

@@ -611,6 +611,22 @@ test('session tool definitions wait only briefly for a server that has no tool l
   assert.ok(waited >= 40 && waited < 1_000, `expected a short bounded wait, got ${waited}ms`)
 })
 
+test('cancelling preparation detaches only that waiter from MCP discovery', async (t) => {
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  const { service } = await connectionFixture(t, {
+    createTransport: () => gate.promise.then(() => ({})),
+    toolListWaitMs: 5_000,
+  })
+  const controller = new AbortController()
+  const first = service.createToolDefinitions(controller.signal)
+  const other = service.createToolDefinitions()
+  controller.abort()
+  await assert.rejects(first, { name: 'AbortError' })
+  gate.resolve()
+  assert.equal((await other).length, 2)
+})
+
 test('session tool definitions do not wait again for a server that already failed', async (t) => {
   let attempts = 0
   const hang = Promise.withResolvers()

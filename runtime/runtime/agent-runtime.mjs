@@ -2,6 +2,7 @@
 // 职责包括：会话创建/生命周期管理、消息流式执行与实时事件桥接、上下文压缩、
 // 多 Agent 协作、目标(Goal)/计划(Plan)、记忆、资产、权限审批、Provider/模型偏好等。
 // 对外暴露的能力被 HTTP API（runtime/http/）与 agent-runtime-facade 包装层消费。
+import { waitWithSignal } from '../services/wait-with-signal.mjs'
 import { CODE_BLOCK_TITLE, DEFAULT_SESSION_NAME } from './session-default-names.mjs'
 import { mkdir, open, readFile, stat, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -660,6 +661,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     // 已受理、还在准备（装配运行时、选工具等）的运行：id → { aborted, timedOut, message, acceptedAt }。
     // 准备阶段对外就算运行中；建立 live 或到点超时后移除。见 streamPrompt。
     this.startingRuns = new Map()
+    this.preparationCancels = new Set()
     this.storedSessionsCache = null
     this.storedSessionsPromise = null
     this.sessionRuntimeVersion = 0
@@ -939,7 +941,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       saveSessionMeta: () => this.saveSessionMeta(),
       saveUsageLedger: () => this.saveUsageLedger(),
       getUsageLedger: () => this.usageLedger,
-      createSessionRuntime: (manager, name) => this.createSessionRuntime(manager, name),
+      createSessionRuntime: (manager, name, signal) =>
+        this.createSessionRuntime(manager, name, signal),
       markSessionTracked: (id, cwd) => this.getFileChangesService().markSessionTracked(id, cwd),
       setSessionModel: (id, provider, model) => this.setSessionModel(id, provider, model),
       syncGoalTools: (value, goal) => this.syncGoalTools(value, goal),
@@ -1924,9 +1927,9 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     return true
   }
 
-  async getOrCreateSession(id) {
+  async getOrCreateSession(id, signal) {
     this.sideChats?.assertAvailable(id)
-    return this.sessionLifecycle.getOrCreateSession(id)
+    return this.sessionLifecycle.getOrCreateSession(id, { signal })
   }
 
   async getExistingSession(id) {
@@ -1947,7 +1950,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
 
   // 创建会话运行时（resident runtime）：为会话装配模型、工具、网关、权限与目标/计划/多 Agent 工具，
   // 并返回可运行的会话对象。这是“打开一个会话”的核心路径。
-  async createSessionRuntime(sessionManager, name) {
+  async createSessionRuntime(sessionManager, name, signal) {
+    signal?.throwIfAborted()
     // 首选模型解析：显式 model_change > 可解析的元数据 > 可解析的 assistant 回显。
     // 历史会话绑定解析失败时绝不静默换成默认模型：记录 blockedModel，
     // 由 streamPrompt 拒绝执行并提示用户重选，避免用错误模型消耗额度并污染会话绑定。
@@ -2040,9 +2044,10 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         ),
       ),
       this.capabilities.features.mcp && !remoteExecutor
-        ? measureRunStage('rt.mcpTools', this.mcp.createToolDefinitions())
+        ? measureRunStage('rt.mcpTools', this.mcp.createToolDefinitions(signal))
         : [],
     ])
+    signal?.throwIfAborted()
     markRunStage('rt.resources+mcp')
     const stableMcpTools = [...mcpTools].sort((left, right) =>
       String(left.name || '').localeCompare(String(right.name || '')),
@@ -2480,6 +2485,10 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     markRunStage('rt.multiAgentResume')
     // 绑定模型不可用时 SDK 已经回退到默认模型；此时绝不能把回退结果写回元数据，
     // 否则用户显式选择的模型会被默认模型静默覆盖并在下次恢复时永久丢失。
+    if (signal?.aborted) {
+      session.dispose()
+      signal.throwIfAborted()
+    }
     if (session.model && !blockedModel) {
       const model = `${session.model.provider}/${session.model.id}`
       if (this.sessionMeta[session.sessionId]?.model !== model) {
@@ -2705,6 +2714,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       return cardId
     }
     const emit = (event, data) => {
+      if (prepareAdmission?.controller.signal.aborted) return
       this.streamProjection.invalidate(data?.sessionId || sessionId || '')
       send(event, data)
       try {
@@ -2733,6 +2743,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       toolMode: 'full',
       disabledProviders: [],
     })
+    prepareAdmission?.controller.signal.throwIfAborted()
     markRunStage('p.appConfig')
     // 前置校验：停用的 Provider、不可用模型都直接拒绝，避免发起注定失败的调用。
     if ((appConfig.disabledProviders || []).includes(session.model?.provider)) {
@@ -2799,6 +2810,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         })
       }
     }
+    prepareAdmission?.controller.signal.throwIfAborted()
     markRunStage('p.goals')
     if (goal?.mode === 'team' && goal.status === 'active') {
       await this.teamWorkflows.ensure(session.sessionId, {
@@ -2810,7 +2822,9 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     } else if (this.teamWorkflows.isActive(session.sessionId)) {
       await this.teamWorkflows.pause(session.sessionId)
     }
+    prepareAdmission?.controller.signal.throwIfAborted()
     await this.selectToolsForMessage(value, message, { requestedToolNames })
+    prepareAdmission?.controller.signal.throwIfAborted()
     markRunStage('p.selectTools')
     value.promptCache = comparePromptCacheShapes(
       value.promptCache,
@@ -2825,6 +2839,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     // 内部唤醒轮（Agent 完成、目标延续、输出上限续跑）保留计划。
     const keepPlan = goal?.status === 'active' || isInternalParentMessage(message)
     if (!keepPlan) await this.plans.replace(session.sessionId, [])
+    prepareAdmission?.controller.signal.throwIfAborted()
     markRunStage('p.plans')
 
     // 注入待处理的 Agent 完成通知（对用户隐藏）
@@ -2833,6 +2848,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     const sessionMessages = this.workspaceCoordination
       ? await this.workspaceCoordination.takeMessages(session.sessionId).catch(() => [])
       : []
+    prepareAdmission?.controller.signal.throwIfAborted()
     const pendingAgentNotes = [
       ...(sessionMessages.length
         ? [sessionMessageContent(sessionMessages, ATTACHMENT_MARKER)]
@@ -2873,6 +2889,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       sessionUsage: await sessionUsagePromise,
       promptCache: value.promptCache,
     })
+    prepareAdmission?.controller.signal.throwIfAborted()
     finishRunStartTiming('p.usage+live')
     live.attachTeam = attachTeam
     live.queueRevision = sessionInputQueueRevision(session)
@@ -2907,6 +2924,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         source: 'first_message',
       })
     }
+    prepareAdmission?.controller.signal.throwIfAborted()
     if (mayAutoTitle) this.scheduleAuxiliaryTitle(session, value, message, value.name)
 
     emit('meta', {
@@ -3112,6 +3130,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       thinkingStartedAt = 0
     }
     const unsubscribe = session.subscribe((event) => {
+      if (prepareAdmission?.controller.signal.aborted) return
       live.lastActivityAt = new Date().toISOString()
       if (event.type === 'message_start' && event.message?.role === 'user') {
         // 每条用户消息都是一个可回退的时间点：之后对每个文件的第一次修改重新记快照。
@@ -3442,7 +3461,10 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       ? this.mobileOperations.attach(session.sessionId, emit)
       : () => {}
     try {
-      const preparedAttachments = await this.preparePromptAttachments(value, attachments)
+      const preparedAttachments = await waitWithSignal(
+        this.preparePromptAttachments(value, attachments),
+        prepareAdmission?.controller.signal,
+      )
       const images = preparedAttachments.images
       // 组装注入上下文：请求的可选工具、记忆检索结果、活动目标延续提示、附件上下文。
       const contexts = []
@@ -3452,7 +3474,10 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         )
       }
       const sharedContextEnabled = !value.isolatedContext
-      const memoryContext = await memoryContextPromise
+      const memoryContext = await waitWithSignal(
+        memoryContextPromise,
+        prepareAdmission?.controller.signal,
+      )
       if (memoryContextEnabled) {
         const profile = this.memoryProfileToInject(value.cwd, session.messages)
         if (profile) contexts.push(profile)
@@ -3463,7 +3488,13 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       contexts.push(...preparedAttachments.contexts)
       contexts.push(...undeliveredAgentNotes)
       // Bot 的对话：每轮附上手上的子 agent 与进展（不显示给人看），问进度时它答得上来。
-      if (value.conversationOnly) contexts.push(await this.botStateContext(session.sessionId))
+      if (value.conversationOnly)
+        contexts.push(
+          await waitWithSignal(
+            this.botStateContext(session.sessionId),
+            prepareAdmission?.controller.signal,
+          ),
+        )
       const prompt = contexts.length
         ? `${message}${ATTACHMENT_MARKER}${contexts.join('\n\n')}`
         : message
@@ -3537,9 +3568,11 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         }).catch(() => this.memoryCapture.diagnose('capture_failed', session.sessionId))
       }
     } catch (error) {
+      if (prepareAdmission?.controller.signal.aborted) throw error
       // 出错路径：清空排队输入、记录错误、暂停活动目标并广播 error 事件。
       // 出错前已生成的文件同样需要收录，避免失败轮次的产物从资产页丢失。
       await collectWorkspaceAssets().catch(() => {})
+      if (prepareAdmission?.controller.signal.aborted) throw error
       session.clearQueue?.()
       live.queuedInputs = []
       live.error = error instanceof Error ? error.message : String(error)

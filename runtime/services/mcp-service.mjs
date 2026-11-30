@@ -1,3 +1,4 @@
+import { waitWithSignal } from './wait-with-signal.mjs'
 // MCP 服务：管理 MCP 服务器配置（stdio/SSE/streamable HTTP），
 // 生成工具定义注入会话，并把工具调用转发到远端 MCP 服务器。
 // SDK 懒加载，只有配置了 MCP 服务器时才引入 @modelcontextprotocol/sdk。
@@ -345,16 +346,6 @@ function combineSignal(signal, timeoutMs) {
 }
 
 // 连接由服务共享；单个会话取消等待不能中止其他会话正在使用的连接。
-function waitForConnection(promise, signal) {
-  if (!signal) return promise
-  signal.throwIfAborted()
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason)
-    signal.addEventListener('abort', abort, { once: true })
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
-  })
-}
-
 function utf8Prefix(value, maxBytes) {
   const buffer = Buffer.from(value, 'utf8')
   if (buffer.length <= maxBytes) return value
@@ -694,10 +685,10 @@ export class McpService {
     if (!server.enabled) throw pisperError('unavailable', 'mcp', 'disabled')
     const connection = this.connectionFor(id)
     if (connection.closing) {
-      await waitForConnection(connection.closing, signal)
+      await waitWithSignal(connection.closing, signal)
       return this.ensureConnected(id, { force, signal })
     }
-    if (connection.connecting) return waitForConnection(connection.connecting, signal)
+    if (connection.connecting) return waitWithSignal(connection.connecting, signal)
     if (!force && connection.status === 'online' && connection.client) return connection
     if (!force && connection.nextRetryAt > Date.now())
       throw connection.error
@@ -808,7 +799,7 @@ export class McpService {
         connection.controller = null
       }
     })
-    return waitForConnection(connection.connecting, signal)
+    return waitWithSignal(connection.connecting, signal)
   }
 
   async refreshAll({ force = false } = {}) {
@@ -1077,7 +1068,8 @@ export class McpService {
   // 连接与清单刷新放到后台；否则一个连不上的服务会让每个新会话开跑前白等一次连接超时（10 秒）。
   // 从没拿到过清单、也没失败过的服务最多等 toolListWaitMs（默认 MCP_TOOL_LIST_WAIT_MS）：本地 stdio 服务通常来得及，
   // 来不及（或连不上）就先开跑，连接留在后台，下一个会话就有它的工具。
-  async createToolDefinitions() {
+  async createToolDefinitions(signal) {
+    signal?.throwIfAborted()
     const pending = []
     for (const server of this.state.servers) {
       if (!server.enabled) continue
@@ -1089,11 +1081,17 @@ export class McpService {
     }
     if (pending.length) {
       let timer
-      await Promise.race([
-        Promise.allSettled(pending),
-        new Promise((resolve) => (timer = setTimeout(resolve, this.toolListWaitMs))),
-      ])
-      clearTimeout(timer)
+      try {
+        await waitWithSignal(
+          Promise.race([
+            Promise.allSettled(pending),
+            new Promise((resolve) => (timer = setTimeout(resolve, this.toolListWaitMs))),
+          ]),
+          signal,
+        )
+      } finally {
+        clearTimeout(timer)
+      }
     }
     const definitions = []
     for (const server of this.state.servers) {

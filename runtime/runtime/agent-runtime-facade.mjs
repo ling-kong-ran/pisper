@@ -62,6 +62,7 @@ import { projectSessionCommands } from './session-commands.mjs'
 import { resolveWorkspaceDirectory } from './workspace-directories.mjs'
 import { normalizeSideQuestion, streamSideQuestion } from './side-question.mjs'
 import { localDayKey } from './conversation-memory-capture.mjs'
+import { waitWithSignal } from '../services/wait-with-signal.mjs'
 import { finishRunStartTiming, markRunStage, withRunStartTiming } from './run-start-timing.mjs'
 import { ATTACHMENT_MARKER, isInternalParentMessage } from './stream-projection.mjs'
 import { projectAgentTranscript } from './agent-transcript.mjs'
@@ -637,24 +638,19 @@ export class AgentRuntimeFacade {
   // 准备阶段被超时或停止打断：立刻从“运行中”拿掉，不必等那个不返回的 await。
   // 晚到的收尾看 prepareGeneration，不能把已经开始的下一轮清掉。
   expirePreparingRun(id, admission, error) {
-    if (this.startingRuns.get(id) === admission) this.startingRuns.delete(id)
+    const beforeLive = this.startingRuns.get(id) === admission
+    if (beforeLive) this.startingRuns.delete(id)
     const value = this.sessions.get(id)
     const released = value?.prepareGeneration === admission
     if (released) {
       value.prepareGeneration = null
       value.runActive = false
       if (!value.abortedAt) value.abortedAt = Date.now()
-      value.armAbortGuard?.()
-      try {
-        void Promise.resolve(value.session?.abort?.()).catch(() => {})
-      } catch {
-        // abort 本身抛同步错误也不能挡住这次超时。
-      }
     }
     if (admission.timedOut) {
       const finishedAt = new Date().toISOString()
       const message = error instanceof Error ? error.message : String(error || '')
-      const live = this.liveSessions.get(id)
+      const live = beforeLive ? null : this.liveSessions.get(id)
       if (live) {
         live.streaming = false
         live.finishedAt = finishedAt
@@ -675,7 +671,7 @@ export class AgentRuntimeFacade {
       }
     }
     this.streamProjection.invalidate(id)
-    if (released || admission.timedOut)
+    if (!this.roomsClosing && (released || admission.timedOut))
       void this.sessionQueue
         ?.onRunFinished(id)
         .catch(() => console.warn('Could not start the queued session.'))
@@ -691,77 +687,65 @@ export class AgentRuntimeFacade {
     // 会话列表、看板、/messages 与 /live 都要报告“在跑”，否则别处打开会话会读到“空页、未运行”。
     // 同一会话的第二次 prompt 在准备阶段就拒绝，不再两轮并发装配。
     const requestedId = typeof options.sessionId === 'string' ? options.sessionId : ''
-    if (requestedId && this.startingRuns.has(requestedId)) throw pisperError('busy', 'session')
+    const resident = this.sessions.get(requestedId)
+    if (
+      requestedId &&
+      (this.startingRuns.has(requestedId) ||
+        (!resident?.forceDisposed &&
+          this.sessionLifecycle.sessionEngineRunIsActive(requestedId, resident)))
+    )
+      throw pisperError('busy', 'session')
     const message = typeof options.message === 'string' ? options.message : ''
-    const starting = requestedId
-      ? {
-          aborted: false,
-          timedOut: false,
-          promptStarted: false,
-          // 供 /live 在准备阶段投影这条还没写进会话的消息；内部唤醒消息对用户隐藏，不投影。
-          message: isInternalParentMessage(message)
-            ? ''
-            : message.split(ATTACHMENT_MARKER)[0].slice(0, MAX_PREPARING_MESSAGE_CHARS),
-          acceptedAt: new Date().toISOString(),
-        }
-      : null
-    if (starting) {
+    const controller = new AbortController()
+    const starting = {
+      id: requestedId,
+      controller,
+      aborted: false,
+      timedOut: false,
+      message: isInternalParentMessage(message)
+        ? ''
+        : message.split(ATTACHMENT_MARKER)[0].slice(0, MAX_PREPARING_MESSAGE_CHARS),
+      acceptedAt: new Date().toISOString(),
+      cancel: () => endPreparation(false),
+      markPromptStarted: () => {
+        clearTimeout(timer)
+        this.preparationCancels.delete(starting.cancel)
+        starting.cancel = null
+      },
+    }
+    if (requestedId) {
       this.startingRuns.set(requestedId, starting)
       this.streamProjection.invalidate(requestedId)
     }
-    let timer = null
-    let failPrepare = () => {}
-    const prepareFailed = new Promise((resolve) => {
-      failPrepare = resolve
-    })
-    if (starting) {
-      const configured = this.runStartTimeoutMs
-      const timeoutMs =
-        Number.isFinite(configured) && configured >= 0 ? configured : RUN_START_TIMEOUT_MS
-      // 模型请求一旦发出就停表：长回复可以超过这个上限，卡住的是发出去之前的准备。
-      starting.markPromptStarted = () => {
-        starting.promptStarted = true
-        clearTimeout(timer)
-      }
-      timer = setTimeout(() => {
-        if (starting.promptStarted) return
-        const error = starting.aborted
-          ? pisperError('cancelled', 'session')
-          : pisperError('timeout', 'session')
-        if (!starting.aborted) {
-          starting.aborted = true
-          starting.timedOut = true
-        }
-        try {
-          this.expirePreparingRun(requestedId, starting, error)
-        } catch {
-          console.warn('Could not end a run that did not start.')
-        }
-        failPrepare(error)
-      }, timeoutMs)
+    // 即使调用方尚无会话 ID，装配也必须有截止时间。取得真实 ID 后再绑定到该会话。
+    const endPreparation = (timeout) => {
+      if (!starting.cancel || controller.signal.aborted) return
+      starting.timedOut = timeout && !starting.aborted
+      starting.aborted = true
+      const error = pisperError(starting.timedOut ? 'timeout' : 'cancelled', 'session')
+      controller.abort(error)
+      if (starting.id) this.expirePreparingRun(starting.id, starting, error)
     }
-    // 超时先到时，后面那个准备 promise 仍可能拒绝；接住它，避免变成未处理的 rejection。
-    const observed = this.runStartedPrompt(options, starting).then(
-      (value) => ({ status: 'ok', value }),
-      (error) => ({ status: 'error', error }),
+    const timer = setTimeout(
+      () => endPreparation(true),
+      this.runStartTimeoutMs ?? RUN_START_TIMEOUT_MS,
     )
+    this.preparationCancels.add(starting.cancel)
     try {
-      const outcome = await Promise.race([
-        observed,
-        prepareFailed.then((error) => ({ status: 'error', error })),
-      ])
-      if (outcome.status === 'error') throw outcome.error
-      return outcome.value
+      return await waitWithSignal(this.runStartedPrompt(options, starting), controller.signal)
     } finally {
       clearTimeout(timer)
+      this.preparationCancels.delete(starting.cancel)
+      starting.cancel = null
       // 正常路径在建立 live 时已移除；准备阶段失败或被拒绝时在这里收回，并让读者看到“已结束”。
-      if (starting && this.startingRuns.get(requestedId) === starting) {
-        this.startingRuns.delete(requestedId)
-        this.streamProjection.invalidate(requestedId)
+      if (this.startingRuns.get(starting.id) === starting) {
+        this.startingRuns.delete(starting.id)
+        this.streamProjection.invalidate(starting.id)
       }
       finishRunStartTiming('ended')
       // 超时留下错误，不把空会话删掉；只有用户在准备阶段主动停止才收掉空白新会话。
-      if (starting?.aborted && !starting.timedOut) void this.discardStoppedEmptySession(requestedId)
+      if (!this.roomsClosing && starting.id && starting.aborted && !starting.timedOut)
+        void this.discardStoppedEmptySession(starting.id)
     }
   }
 
@@ -782,17 +766,25 @@ export class AgentRuntimeFacade {
   }
 
   async runStartedPrompt(options, admission = null) {
-    const finishSideChatRun = await this.sideChats?.beginRun(options.sessionId)
+    const finishSideChatRun = await this.sideChats?.beginRun(
+      options.sessionId,
+      admission?.controller.signal,
+    )
     markRunStage('sideChat')
-    this.throwIfPrepareClosed(admission)
     try {
-      let value = await this.getOrCreateSession(options.sessionId)
+      this.throwIfPrepareClosed(admission)
+      let value = await this.getOrCreateSession(options.sessionId, admission?.controller.signal)
       markRunStage('session')
       this.throwIfPrepareClosed(admission)
       let id = value.session.sessionId
+      if (admission && !admission.id) {
+        admission.id = id
+        this.startingRuns.set(id, admission)
+        this.streamProjection.invalidate(id)
+      }
       if (value.forceDisposed && !value.runActive) {
         this.sessionLifecycle.disposeSessionRuntime(id, value, { force: true })
-        value = await this.getOrCreateSession(options.sessionId)
+        value = await this.getOrCreateSession(options.sessionId, admission?.controller.signal)
         id = value.session.sessionId
         this.throwIfPrepareClosed(admission)
       }
@@ -2786,6 +2778,7 @@ export class AgentRuntimeFacade {
   async dispose() {
     // 群里被退出打断的那一轮不收成“已停下”、手上的活留到下次启动接着做（见 onSeatRunEnd）。
     this.roomsClosing = true
+    for (const cancel of this.preparationCancels) cancel()
     // 先断开看板事件流：关闭期间不再为在线客户端生成卡片增量。
     this.boardEvents?.dispose()
     this.sessionCards?.dispose()

@@ -18,6 +18,7 @@ import { SUBAGENT_MODEL_TIERS, normalizeSubagentModelTiers } from '../services/a
 import { normalizeAuxiliaryModelRef } from './auxiliary-model.mjs'
 import { normalizeToolMode } from '../tools/builtin-catalog.mjs'
 import { createOpenAIRequestFetch, usesOpenAISdk } from '../services/openai-request-transport.mjs'
+import { streamWithProgressDeadline } from './provider-stream-deadline.mjs'
 import { withAnthropicStreamCompatibility } from '../services/anthropic-stream-compat.mjs'
 
 // 官方 Provider 的 OAuth 凭据只发往官方端点：中转站要用独立 Provider ID 和 API Key，避免登录凭据外发。
@@ -524,22 +525,33 @@ export class ProviderPreferences {
     // complete/completeSimple/fetchDeferred 委托对应 stream，统一覆盖会话、压缩和直接调用。
     for (const method of ['stream', 'streamSimple', 'streamDeferred', 'cancelDeferred']) {
       const original = modelRuntime[method].bind(modelRuntime)
-      modelRuntime[method] = (model, input, options) =>
-        original(
-          model,
-          input,
-          usesOpenAISdk(model)
-            ? {
-                ...options,
-                fetch: createOpenAIRequestFetch(options?.fetch, {
-                  normalizeResponses:
-                    model.api === 'openai-responses' || model.api === 'azure-openai-responses',
-                }),
-              }
-            : model.api === 'anthropic-messages'
-              ? withAnthropicStreamCompatibility(options)
-              : options,
-        )
+      modelRuntime[method] = (model, input, options) => {
+        const prepared = usesOpenAISdk(model)
+          ? {
+              ...options,
+              fetch: createOpenAIRequestFetch(options?.fetch, {
+                normalizeResponses:
+                  model.api === 'openai-responses' || model.api === 'azure-openai-responses',
+              }),
+            }
+          : model.api === 'anthropic-messages'
+            ? withAnthropicStreamCompatibility(options)
+            : options
+        const overlay = modelsJson.providers?.[model.provider]
+        if (
+          (method === 'stream' || method === 'streamSimple') &&
+          overlay &&
+          usesCustomProviderEndpoint(model.provider, { baseUrl: model.baseUrl || overlay.baseUrl })
+        ) {
+          return streamWithProgressDeadline(
+            model,
+            (signal) => original(model, input, { ...prepared, signal }),
+            options?.signal,
+            options?.timeoutMs,
+          )
+        }
+        return original(model, input, prepared)
+      }
     }
     // Pi 给没绑定模型的新会话兜底时，从“可用模型”里挑第一个有凭据的；停用的 Provider 凭据还在，
     // 不从这里拿掉就会被挑中，跑到发送时才报停用（或者去刷一个早已失效的登录）。
