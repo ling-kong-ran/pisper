@@ -543,8 +543,22 @@ try {
   assert.equal(Number(await splitter.getAttribute('aria-valuenow')), defaultInspectorWidth)
   const addressInput = pane.locator('[data-inspector-preview] form input')
   await addressInput.fill('https://example.invalid/kept-as-draft')
-  const savedReadingPosition = await pane.locator('.transcript').evaluate((el) => {
+  // 虚拟行高是滚到才量的。没量完就改 scrollTop，校正会在卸载保存或回来还原时把位置挪走，
+  // 断言就会时而看到 720、时而看到校正后的值。先把行高量完，再立刻切走。
+  const savedReadingPosition = await pane.locator('.transcript').evaluate(async (el) => {
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+    const step = Math.max(1, el.clientHeight)
+    for (let top = 0; top <= el.scrollHeight; top += step) {
+      el.scrollTop = top
+      await frame()
+    }
     el.scrollTop = 720
+    let stable = el.scrollTop
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await frame()
+      if (el.scrollTop === stable) break
+      stable = el.scrollTop
+    }
     const top = el.scrollTop
     // 切换可以先于浏览器派发最后一次 scroll 事件；卸载不能丢失该位置。
     window.workbenchFixture.open('d')
