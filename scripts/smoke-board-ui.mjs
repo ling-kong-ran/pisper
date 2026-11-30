@@ -1051,8 +1051,15 @@ try {
         assert.ok(box >= 44, `phone question pill ${box}`)
     } else {
       // 侧栏（全部代理页的侧栏是筛选，换到功能页看会话分组）：等你回答，快捷处理只有“打开”。
+      // 前面的 ⌘B 会把收起写进 Runtime 偏好；新上下文有时先读到那次收起。窄轨上没有会话行，先展开。
       await page.goto(base + '/#/more')
       const sidebarRow = page.locator(`[data-sidebar-row="${QUESTION_SESSION_ID}"]`)
+      const expandSidebar = page.getByRole('button', { name: '展开侧栏' })
+      await Promise.race([sidebarRow.waitFor(), expandSidebar.waitFor()])
+      if (await expandSidebar.isVisible()) {
+        await expandSidebar.click()
+        await page.locator('[data-shell-sidebar="expanded"]').waitFor()
+      }
       await sidebarRow.waitFor()
       assert.match(await sidebarRow.getAttribute('aria-label'), /等你回答/)
       assert.match(
