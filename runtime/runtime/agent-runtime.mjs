@@ -657,8 +657,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     this.sessionRuntimeSweepIntervalMs = SESSION_RUNTIME_SWEEP_INTERVAL_MS
     this.sessionRuntimeSweepTimer = null
     this.pendingSessions = new Map()
-    // 已受理、还在准备（装配运行时、选工具等）的运行：id → { aborted, message, acceptedAt }。准备阶段对外就算运行中，
-    // 建立 live 状态时移除；见 streamPrompt。
+    // 已受理、还在准备（装配运行时、选工具等）的运行：id → { aborted, timedOut, message, acceptedAt }。
+    // 准备阶段对外就算运行中；建立 live 或到点超时后移除。见 streamPrompt。
     this.startingRuns = new Map()
     this.storedSessionsCache = null
     this.storedSessionsPromise = null
@@ -2674,6 +2674,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       allowedToolNames = null,
       runId = '',
       send,
+      prepareAdmission = null,
     },
   ) {
     // 没有人在场的运行（定时任务、工作流节点、外部 MCP 调用）：本轮不提供 ask_user（规格 8.4）。
@@ -2849,8 +2850,13 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     }
 
     markRunStage('p.agentNotes')
-    // 准备阶段收到了停止：这一轮不再开跑。
-    if (this.startingRuns.get(session.sessionId)?.aborted) throw pisperError('cancelled', 'session')
+    // 准备阶段收到了停止或开跑超时：这一轮不再建立 live，模型请求也不会发出去。
+    if (
+      prepareAdmission?.aborted ||
+      this.startingRuns.get(session.sessionId)?.aborted ||
+      value.abortedAt
+    )
+      throw pisperError(prepareAdmission?.timedOut ? 'timeout' : 'cancelled', 'session')
     const startedAt = new Date().toISOString()
     value.modified = startedAt
     const attachTeam = shouldAttachTeamSnapshot({ goalMode, teamMode, goal })
@@ -3462,9 +3468,12 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         ? `${message}${ATTACHMENT_MARKER}${contexts.join('\n\n')}`
         : message
       applyPisperSystemPrompt(session, session.model)
-      // 准备附件、检索记忆的这一会儿按了停止：不再把请求发出去。不查的话界面已经显示停下，
+      // 准备附件、检索记忆的这一会儿按了停止或准备超时：不再把请求发出去。不查的话界面已经显示停下，
       // 模型和工具却照跑，要等中止护栏到点才强制释放。
-      if (value.abortedAt) throw pisperError('cancelled', 'session')
+      if (value.abortedAt || prepareAdmission?.aborted)
+        throw pisperError(prepareAdmission?.timedOut ? 'timeout' : 'cancelled', 'session')
+      // 请求即将发出：开跑期限到此为止，长回复不再受准备阶段的上限约束。
+      prepareAdmission?.markPromptStarted?.()
       await runPromptWithAbortGuard(value, () => session.prompt(prompt, { images }))
       await this.settleBarrier.settle(session.sessionId)
       const last = [...session.messages].reverse().find((item) => item.role === 'assistant')

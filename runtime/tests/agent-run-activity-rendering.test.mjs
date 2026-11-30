@@ -3,10 +3,33 @@ import test from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import AgentRunActivity from '../../src/features/chat/AgentRunActivity.tsx'
+import { ComposerTray } from '../../src/features/chat/focus-session-composer-bits.tsx'
 import { translateText } from '../../src/app/i18n.ts'
 
 const t = (key, values) => translateText(key, 'zh-CN', values)
 const render = (props) => renderToStaticMarkup(React.createElement(AgentRunActivity, props))
+
+test('a run with no progress for several minutes says so and highlights stop', () => {
+  const lastActivityAt = new Date(Date.now() - 6 * 60 * 1000).toISOString()
+  const activity = render({
+    streaming: true,
+    lastActivityAt,
+    activityFeed: [{ type: 'model', stage: 'thinking' }],
+  })
+  assert.ok(activity.includes(t('chat:agentRunActivity.runStalled')))
+  assert.ok(activity.includes(t('chat:agentRunActivity.runStalledHint')))
+  const tray = renderToStaticMarkup(
+    React.createElement(ComposerTray, {
+      streaming: true,
+      startedAt: lastActivityAt,
+      lastActivityAt,
+      onStop: () => {},
+    }),
+  )
+  assert.ok(tray.includes(t('chat:focusSession.runStalled')))
+  assert.match(tray, /data-run-stalled/)
+  assert.doesNotMatch(tray, /data-run-bar="running"/)
+})
 
 test('retry notices show progress while keeping provider diagnostics collapsed', () => {
   const rawError = '429 rate limit: long provider response'

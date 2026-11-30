@@ -111,6 +111,100 @@ test('stopping during preparation ends the run before it starts', async (t) => {
   assert.equal(runtime.liveSessions.has(id), false)
 })
 
+test('a prepare step that never settles ends the run instead of staying streaming', async (t) => {
+  const id = 'session-prepare-hang'
+  const { runtime, ready } = await preparingFixture(t, id)
+  runtime.runStartTimeoutMs = 40
+  let modelCalls = 0
+  runtime.runSessionPrompt = async () => {
+    modelCalls += 1
+  }
+  assert.equal(runtime.streamProjection.sessionStreaming(id), false)
+  const run = runtime.streamPrompt({ sessionId: id, message: '卡住了', send: () => {} })
+  assert.equal(runtime.streamProjection.sessionStreaming(id), true)
+  assert.equal(runtime.sessionRunIsActive(id), true)
+  await assert.rejects(run, { code: 'timeout', params: { subject: 'session' } })
+  assert.equal(modelCalls, 0)
+  assert.equal(runtime.startingRuns.has(id), false)
+  assert.equal(runtime.sessionRunIsActive(id), false)
+  const live = await runtime.getSessionLive(id)
+  assert.equal(live.streaming, false)
+  assert.match(live.error, /timed out/i)
+  const listed = (await runtime.listSessions()).find((session) => session.id === id)
+  assert.equal(listed?.streaming, false)
+  // 挂住的装配事后返回，也不能再把模型请求发出去，或把会话重新标成运行中。
+  ready.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(modelCalls, 0)
+  assert.equal(runtime.sessionRunIsActive(id), false)
+  assert.equal((await runtime.getSessionLive(id)).streaming, false)
+})
+
+test('a hang after the runtime is ready still releases the session', async (t) => {
+  const id = 'session-prepare-hang-ready'
+  const { runtime, ready } = await preparingFixture(t, id)
+  runtime.runStartTimeoutMs = 40
+  ready.resolve()
+  runtime.runSessionPrompt = () => new Promise(() => {})
+  await assert.rejects(
+    runtime.streamPrompt({ sessionId: id, message: '装配完了还是卡住', send: () => {} }),
+    { code: 'timeout', params: { subject: 'session' } },
+  )
+  assert.equal(runtime.sessions.get(id).runActive, false)
+  assert.equal(runtime.sessionRunIsActive(id), false)
+  const live = await runtime.getSessionLive(id)
+  assert.equal(live.streaming, false)
+  assert.match(live.error, /timed out/i)
+})
+
+test('a timed-out prepare does not leave the session busy', async (t) => {
+  const id = 'session-prepare-retry'
+  const { runtime } = await preparingFixture(t, id)
+  runtime.runStartTimeoutMs = 30
+  await assert.rejects(runtime.streamPrompt({ sessionId: id, message: '第一次', send: () => {} }), {
+    code: 'timeout',
+  })
+  runtime.getOrCreateSession = async () => runtime.sessions.get(id)
+  runtime.runSessionPrompt = async (_value, options) => {
+    options.prepareAdmission?.markPromptStarted?.()
+    runtime.startingRuns.delete(id)
+  }
+  await runtime.streamPrompt({ sessionId: id, message: '再试一次', send: () => {} })
+  assert.equal(runtime.sessionRunIsActive(id), false)
+  assert.equal(runtime.startingRuns.has(id), false)
+})
+
+test('the start deadline stops once the model request begins', async (t) => {
+  const id = 'session-prepare-deadline'
+  const { runtime, ready } = await preparingFixture(t, id)
+  runtime.runStartTimeoutMs = 40
+  ready.resolve()
+  let release = () => {}
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  runtime.runSessionPrompt = async (_value, options) => {
+    options.prepareAdmission.markPromptStarted()
+    runtime.startingRuns.delete(id)
+    runtime.liveSessions.set(id, {
+      streaming: true,
+      text: '',
+      tools: [],
+      assets: [],
+      error: '',
+    })
+    await gate
+    runtime.liveSessions.get(id).streaming = false
+  }
+  const run = runtime.streamPrompt({ sessionId: id, message: '已经开跑', send: () => {} })
+  await new Promise((resolve) => setTimeout(resolve, 70))
+  assert.equal(runtime.streamProjection.sessionStreaming(id), true)
+  assert.equal((await runtime.getSessionLive(id)).error, '')
+  release()
+  await run
+  assert.equal(runtime.streamProjection.sessionStreaming(id), false)
+})
+
 test('a failed preparation clears the running state', async (t) => {
   const id = 'session-preparing-fails'
   const { runtime } = await preparingFixture(t, id)
@@ -213,7 +307,7 @@ test('a stop that lands while attachments and memory are prepared keeps the mode
   const source = await readFile(new URL('../runtime/agent-runtime.mjs', import.meta.url), 'utf8')
   assert.match(
     source,
-    /if \(value\.abortedAt\) throw pisperError\('cancelled', 'session'\)\s+await runPromptWithAbortGuard\(value, \(\) => session\.prompt\(prompt, \{ images \}\)\)/,
+    /if \(value\.abortedAt \|\| prepareAdmission\?\.aborted\)\s+throw pisperError\(prepareAdmission\?\.timedOut \? 'timeout' : 'cancelled', 'session'\)[\s\S]*?prepareAdmission\?\.markPromptStarted\?\.\(\)\s+await runPromptWithAbortGuard\(value, \(\) => session\.prompt\(prompt, \{ images \}\)\)/,
   )
   assert.match(
     source,

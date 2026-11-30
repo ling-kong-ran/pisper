@@ -19,7 +19,7 @@ import { useShortcutLabel } from '@/lib/shortcuts'
 import { Kbd } from '@/components/ui/kbd'
 import { OrbitSpinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { runDurationMs } from '@/features/chat/run-activity'
+import { isRunStalled, runDurationMs } from '@/features/chat/run-activity'
 import type { EntityRecord, ResourceInvocation, SessionWorkspaceActivity } from '@/types/chat'
 
 // 手机（≤650）输入框工具行的触控范围：看得见的圆 / 胶囊是 36，透明的 ::after 向四周各扩 4px，
@@ -45,6 +45,17 @@ export function formatTrayClock(milliseconds: number) {
   const minutes = Math.floor((total % 3600) / 60)
   const seconds = String(total % 60).padStart(2, '0')
   return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`
+}
+
+// 运行中每秒看一次最近活动。长时间没进展时高亮停止，不必等整段输入区重渲染。
+function useRunStalled(streaming: boolean | undefined, lastActivityAt?: string | null) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!streaming) return undefined
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000)
+    return () => window.clearInterval(timer)
+  }, [streaming])
+  return isRunStalled({ streaming, lastActivityAt, now })
 }
 
 // 每秒刷新只留在这段计时文字内，避免整个输入区随计时器重渲染；缺少开始时间时不以 0 冒充。
@@ -186,6 +197,68 @@ function WorkspaceRows({
   )
 }
 
+// 运行行自己计时：卡住时改文案并高亮停止。间隔刷新停在这一行，排队列表不跟着重渲染。
+function RunTrayRow({
+  streaming,
+  compacting,
+  startedAt,
+  lastActivityAt,
+  stopping,
+  onStop,
+}: {
+  streaming?: boolean
+  compacting: boolean
+  startedAt?: string | null
+  lastActivityAt?: string | null
+  stopping: boolean
+  onStop?: () => void
+}) {
+  const { t } = useI18n()
+  const stalled = useRunStalled(streaming, lastActivityAt || startedAt) && !compacting
+  return (
+    <div
+      className={TRAY_ROW_CLASS}
+      data-run-bar={compacting ? 'compacting' : stalled ? 'stalled' : 'running'}
+    >
+      <span role="status" className="flex min-w-0 flex-1 items-center gap-2">
+        {compacting ? (
+          <OrbitSpinner className="size-3.5 flex-none text-content-secondary" />
+        ) : (
+          <StatusGlyph status={stalled ? 'failed' : 'run'} className="size-4" />
+        )}
+        <span className={cn('shrink-0 text-content', stalled && 'text-st-fail')}>
+          {compacting
+            ? t('chat:focusSession.compactingContext')
+            : stalled
+              ? t('chat:focusSession.runStalled')
+              : t('chat:focusSession.running')}
+        </span>
+        {streaming && <TrayClock startedAt={startedAt} />}
+      </span>
+      {streaming && onStop && (
+        <button
+          type="button"
+          className={cn(
+            TRAY_TEXT_BUTTON_CLASS,
+            stalled && 'bg-st-fail-soft font-medium text-st-fail',
+          )}
+          aria-label={stopping ? t('chat:focusSession.stopping') : t('chat:focusSession.stop')}
+          title={t('chat:focusSession.stopRunShortcut')}
+          aria-busy={stopping || undefined}
+          disabled={stopping}
+          onClick={onStop}
+          data-run-stop
+          data-run-stalled={stalled ? '' : undefined}
+        >
+          <Square size={10} fill="currentColor" aria-hidden="true" />
+          {stopping ? t('chat:focusSession.stopping') : t('chat:focusSession.stop')}
+          <Kbd className="max-[650px]:hidden pointer-coarse:hidden">Esc</Kbd>
+        </button>
+      )}
+    </div>
+  )
+}
+
 // 输入框正上方的托盘（规格 4.3）：只在运行中、压缩上下文、有排队或同一文件夹里有协作提示时出现。
 // 运行行只写“运行中 3:12 · 停止 Esc”，不重复正在跑的命令（命令在转录的工具组里）；
 // 停止键是唯一的停止入口，发送键不兼作停止。排队消息一行一条，编辑 / 取消。
@@ -193,6 +266,7 @@ export function ComposerTray({
   streaming,
   compaction,
   startedAt,
+  lastActivityAt,
   stopping = false,
   onStop,
   queuedInputs = [],
@@ -218,6 +292,7 @@ export function ComposerTray({
   streaming?: boolean
   compaction?: EntityRecord | null
   startedAt?: string | null
+  lastActivityAt?: string | null
   stopping?: boolean
   onStop?: () => void
   queuedInputs?: EntityRecord[]
@@ -245,37 +320,14 @@ export function ComposerTray({
         />
       )}
       {running && (
-        <div className={TRAY_ROW_CLASS} data-run-bar={compacting ? 'compacting' : 'running'}>
-          <span role="status" className="flex min-w-0 flex-1 items-center gap-2">
-            {compacting ? (
-              <OrbitSpinner className="size-3.5 flex-none text-content-secondary" />
-            ) : (
-              <StatusGlyph status="run" className="size-4" />
-            )}
-            <span className="shrink-0 text-content">
-              {compacting
-                ? t('chat:focusSession.compactingContext')
-                : t('chat:focusSession.running')}
-            </span>
-            {streaming && <TrayClock startedAt={startedAt} />}
-          </span>
-          {streaming && onStop && (
-            <button
-              type="button"
-              className={TRAY_TEXT_BUTTON_CLASS}
-              aria-label={stopping ? t('chat:focusSession.stopping') : t('chat:focusSession.stop')}
-              title={t('chat:focusSession.stopRunShortcut')}
-              aria-busy={stopping || undefined}
-              disabled={stopping}
-              onClick={onStop}
-              data-run-stop
-            >
-              <Square size={10} fill="currentColor" aria-hidden="true" />
-              {stopping ? t('chat:focusSession.stopping') : t('chat:focusSession.stop')}
-              <Kbd className="max-[650px]:hidden pointer-coarse:hidden">Esc</Kbd>
-            </button>
-          )}
-        </div>
+        <RunTrayRow
+          streaming={streaming}
+          compacting={compacting}
+          startedAt={startedAt}
+          lastActivityAt={lastActivityAt}
+          stopping={stopping}
+          onStop={onStop}
+        />
       )}
       {listed.length > 0 && (
         <ul
@@ -399,10 +451,14 @@ export function ComposerSendButton({
   onLongPress,
   longPressHint,
   onStop,
+  lastActivityAt,
+  startedAt,
 }: {
   // 手机（参考稿）：运行中输入框为空时发送键就是停止键；输入了文字又变回发送（排队，长按插话）。
   onStop?: () => void
   streaming?: boolean
+  lastActivityAt?: string | null
+  startedAt?: string | null
   queueing: boolean
   submitting?: boolean
   stopping?: boolean
@@ -416,6 +472,7 @@ export function ComposerSendButton({
   longPressHint?: string
 }) {
   const { t } = useI18n()
+  const stalled = useRunStalled(streaming, lastActivityAt || startedAt)
   const sendShortcut = useShortcutLabel('sendMessage')
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 长按已经触发时，松手后的 click 不再提交第二次。
@@ -446,8 +503,9 @@ export function ComposerSendButton({
     <button
       type={stopMode ? 'button' : 'submit'}
       data-send-mode={stopMode ? 'stop' : 'send'}
+      data-run-stalled={stopMode && stalled ? '' : undefined}
       // 石墨圆键（规格 4.3）：不兼作停止；草稿为空时淡出但保留形状（手机上换成浅灰圆底、深色箭头）。
-      className={`send-button grid size-8 min-w-8 flex-none cursor-pointer place-items-center rounded-full border border-transparent bg-star text-on-accent transition-[background-color,opacity] select-none [-webkit-touch-callout:none] hover:enabled:bg-star-hover active:enabled:translate-y-px disabled:cursor-not-allowed disabled:opacity-30 aria-disabled:opacity-30 max-[650px]:disabled:bg-surface-muted max-[650px]:disabled:text-content max-[650px]:disabled:opacity-100 max-[650px]:aria-disabled:bg-surface-muted max-[650px]:aria-disabled:text-content max-[650px]:aria-disabled:opacity-100 max-[650px]:dark:disabled:bg-surface-active max-[650px]:dark:aria-disabled:bg-surface-active data-[send-mode=stop]:bg-surface-muted data-[send-mode=stop]:text-content data-[send-mode=stop]:hover:enabled:bg-surface-hover dark:data-[send-mode=stop]:bg-surface-active max-[650px]:size-9 max-[650px]:min-w-9 min-[651px]:pointer-coarse:size-11 min-[651px]:pointer-coarse:min-w-11 ${COMPOSER_PHONE_TARGET_CLASSES}`}
+      className={`send-button grid size-8 min-w-8 flex-none cursor-pointer place-items-center rounded-full border border-transparent bg-star text-on-accent transition-[background-color,opacity] select-none [-webkit-touch-callout:none] hover:enabled:bg-star-hover active:enabled:translate-y-px disabled:cursor-not-allowed disabled:opacity-30 aria-disabled:opacity-30 max-[650px]:disabled:bg-surface-muted max-[650px]:disabled:text-content max-[650px]:disabled:opacity-100 max-[650px]:aria-disabled:bg-surface-muted max-[650px]:aria-disabled:text-content max-[650px]:aria-disabled:opacity-100 max-[650px]:dark:disabled:bg-surface-active max-[650px]:dark:aria-disabled:bg-surface-active data-[send-mode=stop]:bg-surface-muted data-[send-mode=stop]:text-content data-[send-mode=stop]:hover:enabled:bg-surface-hover dark:data-[send-mode=stop]:bg-surface-active max-[650px]:size-9 max-[650px]:min-w-9 min-[651px]:pointer-coarse:size-11 min-[651px]:pointer-coarse:min-w-11 data-[run-stalled]:ring-2 data-[run-stalled]:ring-st-fail-border ${COMPOSER_PHONE_TARGET_CLASSES}`}
       title={blockedReason || (!busy && sendShortcut ? `${label} (${sendShortcut})` : label)}
       aria-label={blockedReason ? `${label}: ${blockedReason}` : label}
       aria-busy={busy || undefined}

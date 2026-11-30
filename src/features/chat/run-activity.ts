@@ -4,6 +4,8 @@ import { isPlanReadTool, isPlanTool, planFromActivity } from '@/lib/plan-protoco
 import type { EntityRecord, Plan, PlanItem, ToolActivity } from '@/types/chat'
 
 export const RUN_INACTIVITY_THRESHOLD_MS = 10_000
+// 流式中这么久没有任何进展：不再只写“等待模型/工具”，提示这一轮可能卡住了，停止后重试。
+export const RUN_STALL_THRESHOLD_MS = 5 * 60 * 1000
 export const MAX_CURRENT_ACTIVITIES = 6
 
 const RESEARCH_TOOLS = new Set([
@@ -38,6 +40,25 @@ export function agentActivityState(status?: string) {
   if (status === 'interrupted') return { titleKey: '{name} 已中断', tone: 'stopped' }
   if (status === 'failed') return { titleKey: '{name} 执行失败', tone: 'failed' }
   return { titleKey: '{name} 状态已更新', tone: 'waiting' }
+}
+
+// 流式中距最近一次活动的毫秒数；没有活动时间时为 0（不把“未知”当成已经卡住）。
+export function runInactiveMs(lastActivityAt: unknown, now = Date.now()) {
+  const lastActivity = timestamp(lastActivityAt)
+  return lastActivity ? Math.max(0, now - lastActivity) : 0
+}
+
+// 运行中且长时间没有新进展。准备阶段没有 live 时，调用方应传入受理/开始时间。
+export function isRunStalled({
+  streaming,
+  lastActivityAt,
+  now = Date.now(),
+}: {
+  streaming?: boolean
+  lastActivityAt?: unknown
+  now?: number
+} = {}) {
+  return Boolean(streaming) && runInactiveMs(lastActivityAt, now) >= RUN_STALL_THRESHOLD_MS
 }
 
 // 时间戳归一化：非法/缺失值返回 0，避免 NaN 破坏排序与时长计算。
@@ -239,9 +260,9 @@ export function deriveRunActivity({
   }
 
   const activeTool = latestRunningTool(tools)
-  const lastActivity = timestamp(lastActivityAt)
-  const inactiveMs = lastActivity ? Math.max(0, now - lastActivity) : 0
+  const inactiveMs = runInactiveMs(lastActivityAt, now)
   if (compaction?.active) return { stage: 'compacting', inactiveMs, activeTool: null }
+  if (inactiveMs >= RUN_STALL_THRESHOLD_MS) return { stage: 'stalled', inactiveMs, activeTool }
   if (inactiveMs >= RUN_INACTIVITY_THRESHOLD_MS) {
     return { stage: activeTool ? 'waiting_tool' : 'waiting_model', inactiveMs, activeTool }
   }

@@ -91,6 +91,9 @@ export const ISOLATED_CONTEXT_BLOCKED_TOOLS = [
 
 // 准备阶段在 /live 里投影的待发消息上限（只用于显示，完整消息照常写进会话）。
 const MAX_PREPARING_MESSAGE_CHARS = 20_000
+// 受理到真正调用模型之前的上限。准备阶段里只要有一个 await 不返回，streamPrompt 的 finally
+// 就不会跑，startingRuns 一直留着，/live 与会话列表就永远报告“运行中”。到点主动结束这一轮。
+const RUN_START_TIMEOUT_MS = 3 * 60 * 1000
 // 每个 Bot 每小时最多发几条 bot_notify。
 const BOT_NOTIFY_LIMIT = 10
 const BOT_NOTIFY_WINDOW_MS = 60 * 60_000
@@ -631,6 +634,58 @@ export class AgentRuntimeFacade {
     return withRunStartTiming(() => this.streamPromptTimed(options))
   }
 
+  // 准备阶段被超时或停止打断：立刻从“运行中”拿掉，不必等那个不返回的 await。
+  // 晚到的收尾看 prepareGeneration，不能把已经开始的下一轮清掉。
+  expirePreparingRun(id, admission, error) {
+    if (this.startingRuns.get(id) === admission) this.startingRuns.delete(id)
+    const value = this.sessions.get(id)
+    const released = value?.prepareGeneration === admission
+    if (released) {
+      value.prepareGeneration = null
+      value.runActive = false
+      if (!value.abortedAt) value.abortedAt = Date.now()
+      value.armAbortGuard?.()
+      try {
+        void Promise.resolve(value.session?.abort?.()).catch(() => {})
+      } catch {
+        // abort 本身抛同步错误也不能挡住这次超时。
+      }
+    }
+    if (admission.timedOut) {
+      const finishedAt = new Date().toISOString()
+      const message = error instanceof Error ? error.message : String(error || '')
+      const live = this.liveSessions.get(id)
+      if (live) {
+        live.streaming = false
+        live.finishedAt = finishedAt
+        live.lastActivityAt = finishedAt
+        live.error = message
+        live.thinkingText = ''
+      } else {
+        this.liveSessions.set(id, {
+          streaming: false,
+          text: '',
+          tools: [],
+          assets: [],
+          error: message,
+          startedAt: admission.acceptedAt,
+          lastActivityAt: finishedAt,
+          finishedAt,
+        })
+      }
+    }
+    this.streamProjection.invalidate(id)
+    if (released || admission.timedOut)
+      void this.sessionQueue
+        ?.onRunFinished(id)
+        .catch(() => console.warn('Could not start the queued session.'))
+  }
+
+  throwIfPrepareClosed(admission) {
+    if (!admission?.aborted) return
+    throw pisperError(admission.timedOut ? 'timeout' : 'cancelled', 'session')
+  }
+
   async streamPromptTimed(options) {
     // 受理即算运行中：装配运行时、选工具等准备工作可能要几秒（新会话首轮、MCP 连接），这段时间里
     // 会话列表、看板、/messages 与 /live 都要报告“在跑”，否则别处打开会话会读到“空页、未运行”。
@@ -641,6 +696,8 @@ export class AgentRuntimeFacade {
     const starting = requestedId
       ? {
           aborted: false,
+          timedOut: false,
+          promptStarted: false,
           // 供 /live 在准备阶段投影这条还没写进会话的消息；内部唤醒消息对用户隐藏，不投影。
           message: isInternalParentMessage(message)
             ? ''
@@ -652,16 +709,59 @@ export class AgentRuntimeFacade {
       this.startingRuns.set(requestedId, starting)
       this.streamProjection.invalidate(requestedId)
     }
+    let timer = null
+    let failPrepare = () => {}
+    const prepareFailed = new Promise((resolve) => {
+      failPrepare = resolve
+    })
+    if (starting) {
+      const configured = this.runStartTimeoutMs
+      const timeoutMs =
+        Number.isFinite(configured) && configured >= 0 ? configured : RUN_START_TIMEOUT_MS
+      // 模型请求一旦发出就停表：长回复可以超过这个上限，卡住的是发出去之前的准备。
+      starting.markPromptStarted = () => {
+        starting.promptStarted = true
+        clearTimeout(timer)
+      }
+      timer = setTimeout(() => {
+        if (starting.promptStarted) return
+        const error = starting.aborted
+          ? pisperError('cancelled', 'session')
+          : pisperError('timeout', 'session')
+        if (!starting.aborted) {
+          starting.aborted = true
+          starting.timedOut = true
+        }
+        try {
+          this.expirePreparingRun(requestedId, starting, error)
+        } catch {
+          console.warn('Could not end a run that did not start.')
+        }
+        failPrepare(error)
+      }, timeoutMs)
+    }
+    // 超时先到时，后面那个准备 promise 仍可能拒绝；接住它，避免变成未处理的 rejection。
+    const observed = this.runStartedPrompt(options, starting).then(
+      (value) => ({ status: 'ok', value }),
+      (error) => ({ status: 'error', error }),
+    )
     try {
-      return await this.runStartedPrompt(options)
+      const outcome = await Promise.race([
+        observed,
+        prepareFailed.then((error) => ({ status: 'error', error })),
+      ])
+      if (outcome.status === 'error') throw outcome.error
+      return outcome.value
     } finally {
+      clearTimeout(timer)
       // 正常路径在建立 live 时已移除；准备阶段失败或被拒绝时在这里收回，并让读者看到“已结束”。
       if (starting && this.startingRuns.get(requestedId) === starting) {
         this.startingRuns.delete(requestedId)
         this.streamProjection.invalidate(requestedId)
       }
       finishRunStartTiming('ended')
-      if (starting?.aborted) void this.discardStoppedEmptySession(requestedId)
+      // 超时留下错误，不把空会话删掉；只有用户在准备阶段主动停止才收掉空白新会话。
+      if (starting?.aborted && !starting.timedOut) void this.discardStoppedEmptySession(requestedId)
     }
   }
 
@@ -681,17 +781,20 @@ export class AgentRuntimeFacade {
     }
   }
 
-  async runStartedPrompt(options) {
+  async runStartedPrompt(options, admission = null) {
     const finishSideChatRun = await this.sideChats?.beginRun(options.sessionId)
     markRunStage('sideChat')
+    this.throwIfPrepareClosed(admission)
     try {
       let value = await this.getOrCreateSession(options.sessionId)
       markRunStage('session')
+      this.throwIfPrepareClosed(admission)
       let id = value.session.sessionId
       if (value.forceDisposed && !value.runActive) {
         this.sessionLifecycle.disposeSessionRuntime(id, value, { force: true })
         value = await this.getOrCreateSession(options.sessionId)
         id = value.session.sessionId
+        this.throwIfPrepareClosed(admission)
       }
       if (this.sessionLifecycle.sessionEngineRunIsActive(id, value))
         throw pisperError('busy', 'session')
@@ -705,9 +808,12 @@ export class AgentRuntimeFacade {
             : 'model missing or provider not configured'
         throw pisperError('unavailable', 'model', `${ref}: ${reason}; pick another model`)
       }
+      // 超时已经记下 aborted：在清掉上一轮标记之前先看这次受理，避免超时后仍把请求发出去。
+      this.throwIfPrepareClosed(admission)
       // 中止标记只属于单次运行：留在常驻运行时上会让下一次 prompt 继承上次的截止时间。
       delete value.abortedAt
       delete value.forceDisposed
+      if (admission) value.prepareGeneration = admission
       value.runActive = true
       // 群里的席位会话：这一轮开始时贴出“在做”的工作卡，结束时写上结果（错误与停止也算结束）。
       const seat = this.roomSeatOf?.(id)
@@ -726,49 +832,59 @@ export class AgentRuntimeFacade {
       try {
         this.installWorkspaceAssetCapture(value.session, value.cwd)
         markRunStage('assetCapture')
-        return await this.runSessionPrompt(value, options)
+        return await this.runSessionPrompt(
+          value,
+          admission ? { ...options, prepareAdmission: admission } : options,
+        )
       } catch (error) {
         if (seat) seatError ||= error instanceof Error ? error.message : String(error)
         throw error
       } finally {
-        if (seat)
+        // 超时已经把运行标记交给了可能开始的下一轮：晚到的收尾不能清掉那一轮的状态。
+        const ownsRun = !admission || value.prepareGeneration === admission
+        const noSuccessor = !value.prepareGeneration || value.prepareGeneration === admission
+        if (seat && noSuccessor)
           void this.onSeatRunEnd(id, { error: seatError, aborted: Boolean(value.abortedAt) }).catch(
             () => console.warn('[rooms] Could not finish the work card.'),
           )
-        value.runActive = false
-        // 运行收尾的两次落盘发生在 done/error 帧之后：落盘慢于看板 flush 时，最后一帧
-        // 仍读到 runActive=true。这里在真正放下运行标记后再失效一次活动投影，
-        // 经 onInvalidate 让看板事件流补发一帧“已结束”，/live 缓存也随之失效。
-        this.streamProjection.invalidate(id, { transcript: false, activity: true, usage: false })
-        // Bot 的对话这一轮说完：运行标记放下之后再收尾（见 finishBoardCard）。
-        if (value.botTurnDue) {
-          value.botTurnDue = false
-          if (!value.abortedAt) this.scheduleAfterBotTurn(id)
-          else this.dropBotChatReplies(id, value)
-        } else if (value.pendingChatReplies?.length) {
-          // 这一轮被停下或出错，不走收尾：在它说话时插话的聊天不会有回复了。告诉对方没答上，并把名单清掉——
-          // 留着的话，下一轮（比如你私下问它的一句）的回复会被发到那个群里。
-          this.dropBotChatReplies(id, value)
-        }
-        // Bot 在这一轮跑的时候改了名：运行中改不了会话标题，放下运行标记后补上。
-        if (this.pendingThreadNames?.has(id)) void this.renameBotThread(id)
-        // 运行期间注入失败、放回队列的 Agent 完成通知：本轮结束后补发；用户主动停止时不自动再起一轮。
-        if (!value.abortedAt && value.pendingAgentNotifications?.length)
-          this.scheduleAgentWakeup(id)
-        // 这一轮结束（完成、失败、停止都算）：启动排在它后面的会话（sessionQueue）。
-        void this.sessionQueue
-          ?.onRunFinished(id)
-          .catch(() => console.warn('Could not start the queued session.'))
-        const forceDisposed = value.forceDisposed
-        delete value.abortedAt
-        delete value.forceDisposed
-        if (forceDisposed) {
-          // 被强制 dispose 的 Agent 在其遗留 prompt 落定前可能仍报告 isStreaming，
-          // 但这个常驻运行时已不可复用，直接释放。
-          this.sessionLifecycle.disposeSessionRuntime(id, value, { force: true })
-        } else {
-          this.touchSessionRuntime(value)
-          this.evictIdleSessionRuntimes(id)
+        // 超时路径已经放下 runActive 并通知了队列；这里只收自己仍持有的这一轮。
+        if (ownsRun) {
+          value.runActive = false
+          // 运行收尾的两次落盘发生在 done/error 帧之后：落盘慢于看板 flush 时，最后一帧
+          // 仍读到 runActive=true。这里在真正放下运行标记后再失效一次活动投影，
+          // 经 onInvalidate 让看板事件流补发一帧“已结束”，/live 缓存也随之失效。
+          this.streamProjection.invalidate(id, { transcript: false, activity: true, usage: false })
+          // Bot 的对话这一轮说完：运行标记放下之后再收尾（见 finishBoardCard）。
+          if (value.botTurnDue) {
+            value.botTurnDue = false
+            if (!value.abortedAt) this.scheduleAfterBotTurn(id)
+            else this.dropBotChatReplies(id, value)
+          } else if (value.pendingChatReplies?.length) {
+            // 这一轮被停下或出错，不走收尾：在它说话时插话的聊天不会有回复了。告诉对方没答上，并把名单清掉——
+            // 留着的话，下一轮（比如你私下问它的一句）的回复会被发到那个群里。
+            this.dropBotChatReplies(id, value)
+          }
+          // Bot 在这一轮跑的时候改了名：运行中改不了会话标题，放下运行标记后补上。
+          if (this.pendingThreadNames?.has(id)) void this.renameBotThread(id)
+          // 运行期间注入失败、放回队列的 Agent 完成通知：本轮结束后补发；用户主动停止时不自动再起一轮。
+          if (!value.abortedAt && value.pendingAgentNotifications?.length)
+            this.scheduleAgentWakeup(id)
+          // 这一轮结束（完成、失败、停止都算）：启动排在它后面的会话（sessionQueue）。
+          void this.sessionQueue
+            ?.onRunFinished(id)
+            .catch(() => console.warn('Could not start the queued session.'))
+          const forceDisposed = value.forceDisposed
+          delete value.abortedAt
+          delete value.forceDisposed
+          if (forceDisposed) {
+            // 被强制 dispose 的 Agent 在其遗留 prompt 落定前可能仍报告 isStreaming，
+            // 但这个常驻运行时已不可复用，直接释放。
+            this.sessionLifecycle.disposeSessionRuntime(id, value, { force: true })
+          } else {
+            this.touchSessionRuntime(value)
+            this.evictIdleSessionRuntimes(id)
+          }
+          if (admission && value.prepareGeneration === admission) value.prepareGeneration = null
         }
       }
     } finally {

@@ -1369,8 +1369,9 @@ export class StreamProjection {
       messages,
       tools: live?.tools || [],
       error: live?.error || '',
-      startedAt: live?.startedAt || null,
-      lastActivityAt: live?.lastActivityAt || null,
+      // 准备阶段还没有 live：用受理时间当活动时钟，长时间无进展才能被看出来。
+      startedAt: live?.startedAt || (preparing ? starting.acceptedAt : null),
+      lastActivityAt: live?.lastActivityAt || (preparing ? starting.acceptedAt : null),
       finishedAt: live?.finishedAt || null,
       model: active?.blockedModel
         ? `${active.blockedModel.provider}/${active.blockedModel.modelId}`

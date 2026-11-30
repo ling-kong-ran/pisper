@@ -723,8 +723,14 @@ export class McpService {
             return
           }
           try {
+            // 清单刷新跟这次连接走：连接被关掉时要能取消，不能只靠超时。
+            // 不传入会话的取消信号——连接是服务共享的，一个会话取消不能拆掉别人正在用的连接。
             const updatedTools = client
-              ? await this.listAllTools(client, server, combineSignal(undefined, connectTimeoutMs))
+              ? await this.listAllTools(
+                  client,
+                  server,
+                  combineSignal(controller.signal, connectTimeoutMs),
+                )
               : normalizeTools(tools)
             if (connection.closing || connection.client !== client) return
             server.tools = updatedTools

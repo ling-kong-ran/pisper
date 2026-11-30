@@ -1033,6 +1033,7 @@ export const FocusSession = memo(function FocusSession({
           streaming={streaming}
           compaction={compaction}
           startedAt={runStartedAt}
+          lastActivityAt={lastActivityAt}
           stopping={stopping}
           onStop={() => void stop()}
           runRow={!phonePage}
@@ -1184,6 +1185,8 @@ export const FocusSession = memo(function FocusSession({
             {!phonePage && !botId && modelChipSlot}
             <ComposerSendButton
               streaming={streaming}
+              startedAt={runStartedAt}
+              lastActivityAt={lastActivityAt}
               queueing={queueing}
               submitting={submitting}
               stopping={stopping}

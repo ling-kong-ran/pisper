@@ -52,6 +52,8 @@ import {
   activityScrollVersion,
   agentActivityState,
   primaryRunActivity,
+  RUN_INACTIVITY_THRESHOLD_MS,
+  RUN_STALL_THRESHOLD_MS,
   runDurationMs,
 } from './run-activity'
 
@@ -334,7 +336,11 @@ function activityPresentation(
       tone = 'completed'
       title = t('chat:agentRunActivity.reasoningCompleted')
       detail = cleanInline(thinkingText)
-    } else if (inactiveMs >= 10_000) {
+    } else if (inactiveMs >= RUN_STALL_THRESHOLD_MS) {
+      tone = 'waiting'
+      title = t('chat:agentRunActivity.runStalled')
+      detail = t('chat:agentRunActivity.runStalledHint')
+    } else if (inactiveMs >= RUN_INACTIVITY_THRESHOLD_MS) {
       tone = 'waiting'
       title = t('chat:agentRunActivity.waitingForTheModel')
       detail = t('chat:agentRunActivity.noNewProgressForCountS', {
@@ -354,7 +360,8 @@ function activityPresentation(
         : String(text || '').trim()
           ? t('chat:agentRunActivity.preparingTheResponse')
           : t('chat:agentRunActivity.understandingTheTask')
-    if (String(thinkingText || '').trim()) detail = cleanInline(thinkingText)
+    if (inactiveMs < RUN_STALL_THRESHOLD_MS && String(thinkingText || '').trim())
+      detail = cleanInline(thinkingText)
   }
 
   return { tone, title, detail, output, command, startedAt, changes }

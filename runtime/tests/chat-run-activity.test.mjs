@@ -8,10 +8,12 @@ import {
   deriveRunActivity,
   formatRunDuration,
   groupToolCalls,
+  isRunStalled,
   latestUnrecoveredToolError,
   primaryRunActivity,
   pushCurrentActivity,
   RUN_INACTIVITY_THRESHOLD_MS,
+  RUN_STALL_THRESHOLD_MS,
   settleToolCalls,
   planChanges,
 } from '../../src/features/chat/run-activity.ts'
@@ -57,6 +59,20 @@ test('chat activity derives meaningful stages and inactivity states', () => {
   })
   assert.equal(waiting.stage, 'waiting_tool')
   assert.equal(waiting.inactiveMs, RUN_INACTIVITY_THRESHOLD_MS)
+  const stalledAt = new Date(now - RUN_STALL_THRESHOLD_MS).toISOString()
+  assert.equal(
+    deriveRunActivity({ streaming: true, lastActivityAt: stalledAt, now }).stage,
+    'stalled',
+  )
+  assert.equal(isRunStalled({ streaming: true, lastActivityAt: stalledAt, now }), true)
+  assert.equal(
+    isRunStalled({
+      streaming: true,
+      lastActivityAt: new Date(now - RUN_INACTIVITY_THRESHOLD_MS).toISOString(),
+      now,
+    }),
+    false,
+  )
   assert.equal(deriveRunActivity({ streaming: false, stopped: true }).stage, 'stopped')
 })
 
