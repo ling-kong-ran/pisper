@@ -1798,7 +1798,7 @@ dependencies = [
 
 [[package]]
 name = "pisper-tui"
-version = "0.6.24"
+version = "0.6.25"
 dependencies = [
  "anyhow",
  "base64",
