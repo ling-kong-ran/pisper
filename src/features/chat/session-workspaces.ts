@@ -100,10 +100,12 @@ export function moveWorkspaceInOrder(
   return full.map((item) => (item === key ? other : item === other ? key : item))
 }
 
-export function orderWorkspaceGroups<T extends WorkspaceSession>(
-  groups: readonly WorkspaceSessionGroup<T>[],
+// 只看 key：会话分组和侧栏项目分组都能用。没记过位置的目录排在已保存顺序后面，
+// 彼此保持传入时的相对顺序（首次发现的留在末尾，写入偏好前不会先跳到前面）。
+export function orderWorkspaceGroups<T extends { key: string }>(
+  groups: readonly T[],
   order: readonly string[],
-) {
+): T[] {
   const positions = new Map(order.map((key, index) => [key, index]))
   // 首次发现的目录在保存偏好前也先放在末尾，避免 effect 写入前闪动。
   return [...groups].sort(

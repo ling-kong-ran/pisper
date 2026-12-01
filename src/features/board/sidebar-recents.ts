@@ -1,16 +1,23 @@
 // 侧栏“最近”（取代原来的“今天完成”）：上面状态组（需要你、运行中、排队）之外的未归档会话，
-// 按工作区分组、组可收起。排序看“最后操作”的入栈序号（activityOrder：新建、发消息、打开会话），
+// 按工作区分组、组可收起。组内排序看“最后操作”的入栈序号（activityOrder：新建、发消息、打开会话），
 // 不看时间——开发测试时会改系统时间；没入栈过的旧会话（序号 0）排在后面，再按修改时间。
-// 组内置顶的在前；组之间按组里最近一次操作排；只留最近几个工作区、每组几条，更早的去“全部会话”。
+// 组内置顶的在前。组之间跟用户保存的项目顺序（orderWorkspaceGroups），不跟组里最新的会话走，
+// 所以打开或发消息不会把整个项目顶上去；还没记过位置的目录留在末尾，保持传入时的先后。
+// 已登记的项目即使还没有会话也列出。不按个数丢掉项目：有会话的目录（含未登记的）都留在列表里，
+// 无项目会话仍归成一组，而不是按各自的临时文件夹拆开后再静默丢掉。每组默认几条，更早的用“显示更多”。
 // 纯函数，不读 store：侧栏、手机抽屉和测试共用。
 import type { SessionSummary } from '@/types/chat'
-import { sessionWorkspaceCwd, sessionWorkspaceKey } from '@/features/chat/session-workspaces'
+import {
+  orderWorkspaceGroups,
+  sessionWorkspaceCwd,
+  sessionWorkspaceKey,
+} from '@/features/chat/session-workspaces'
 import { boardSessionTitle, type BoardItem } from './board-model'
+import { withRegisteredProjects } from './board-projects'
 import { boardStatusGlyph } from './card-presentation'
 import type { SidebarRecentRow } from './sidebar-model'
 
-// “最近”最多列出的工作区个数，与每组默认显示的条数；当前打开的会话不受这两个限制。
-export const SIDEBAR_RECENT_WORKSPACE_LIMIT = 6
+// 每组默认显示的条数；当前打开的会话不受这个限制。项目本身不设个数上限。
 export const SIDEBAR_RECENT_LIMIT = 5
 
 type RecentSession = Pick<
@@ -66,7 +73,8 @@ export function buildSidebarRecents(
     collapsed = new Set(),
     expanded = new Set(),
     limit = SIDEBAR_RECENT_LIMIT,
-    workspaceLimit = SIDEBAR_RECENT_WORKSPACE_LIMIT,
+    order = [],
+    registered = [],
   }: {
     // 看板卡片：有卡片的会话沿用它的状态与 Bot 头像。
     items: readonly Pick<BoardItem, 'id' | 'status' | 'lane' | 'bot'>[]
@@ -77,7 +85,10 @@ export function buildSidebarRecents(
     collapsed?: ReadonlySet<string>
     expanded?: ReadonlySet<string>
     limit?: number
-    workspaceLimit?: number
+    // 用户保存的项目顺序（workspace-order-store 的 order，键是 workspaceKey）。
+    order?: readonly string[]
+    // 登记的项目目录（registered-projects）。还没有会话的也会列出。
+    registered?: readonly string[]
   },
 ): { groups: SidebarRecentGroup[]; rows: SidebarRecentRow[]; hiddenWorkspaces: number } {
   const cards = new Map(items.map((item) => [item.id, item]))
@@ -113,22 +124,27 @@ export function buildSidebarRecents(
     })
     byWorkspace.set(key, workspace)
   }
-  // 组的先后看组里最近操作的那条（置顶不算：置顶只在组内排前，不把整组顶上去）。
-  const ranked = [...byWorkspace.values()]
-    .map((workspace) => {
-      const latest = [...workspace.rows].sort(byRecency)[0]
-      workspace.rows.sort(
-        (left, right) => Number(right.pinned) - Number(left.pinned) || byRecency(left, right),
-      )
-      return { ...workspace, latest }
-    })
-    .sort((left, right) => byRecency(left.latest, right.latest))
-  // 只留最近的几个工作区；正在看的会话所在的组例外。
-  const kept = ranked.filter(
-    (workspace, index) =>
-      index < workspaceLimit || workspace.rows.some((row) => row.id === currentId),
+  // 组内：置顶在前，其余按最后操作。组的先后不看这条，避免一聊天整组就跳到顶上。
+  const listed = [...byWorkspace.values()].map((workspace) => {
+    workspace.rows.sort(
+      (left, right) => Number(right.pinned) - Number(left.pinned) || byRecency(left, right),
+    )
+    return {
+      key: workspace.key,
+      cwd: workspace.cwd,
+      count: workspace.rows.length,
+      rows: workspace.rows,
+    }
+  })
+  // 登记过但还没有会话的项目补在后面（0 条）；已出现的按 workspaceKey 去重。
+  // 然后按保存的顺序排。没记过的留在末尾，相对顺序就是上面首次出现的顺序，不跟活动漂移。
+  const ordered = orderWorkspaceGroups(
+    withRegisteredProjects(listed, registered).map((project) =>
+      'rows' in project ? project : { key: project.key, cwd: project.cwd, count: 0, rows: [] },
+    ),
+    order,
   )
-  const groups = kept.map((workspace): SidebarRecentGroup => {
+  const groups = ordered.map((workspace): SidebarRecentGroup => {
     const isCollapsed = collapsed.has(workspace.key)
     const isExpanded = !isCollapsed && expanded.has(workspace.key)
     const rows = isCollapsed
@@ -149,6 +165,7 @@ export function buildSidebarRecents(
   return {
     groups,
     rows: groups.flatMap((group) => group.rows),
-    hiddenWorkspaces: ranked.length - kept.length,
+    // 项目不再按个数截掉；留下字段是因为侧栏还读它。未登记、有会话的目录也在 groups 里。
+    hiddenWorkspaces: 0,
   }
 }

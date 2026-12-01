@@ -19,7 +19,6 @@ import {
 import { NO_WORKSPACE_KEY } from '../../src/features/chat/session-workspaces.ts'
 import {
   SIDEBAR_RECENT_LIMIT,
-  SIDEBAR_RECENT_WORKSPACE_LIMIT,
   buildSidebarRecents,
 } from '../../src/features/board/sidebar-recents.ts'
 import { sidebarStatusGroups } from '../../src/features/board/useSidebarRecents.ts'
@@ -637,21 +636,21 @@ test('the sidebar keeps needs-you and running in place and lists recent chats be
     shownIds: new Set(['waiting']),
     currentId: '',
   })
-  // 按工作区分组：组按组里最近的会话排（置顶不把整组顶上去），组内置顶在前；
-  // 归档、空草稿与上面状态组里的不列。
+  // 按工作区分组：组按首次出现（没有保存的项目顺序时），不按组里最近的会话；
+  // 组内置顶在前。归档、空草稿与上面状态组里的不列。b 更近，但 a 先出现，所以 a 在前。
   assert.deepEqual(
     recents.groups.map((group) => [group.key, group.rows.map((row) => row.id)]),
     [
-      ['/w/b', ['new']],
       ['/w/a', ['pinned', 'old']],
+      ['/w/b', ['new']],
     ],
   )
   assert.deepEqual(
     recents.rows.map((row) => row.id),
-    ['new', 'pinned', 'old'],
+    ['pinned', 'old', 'new'],
   )
   assert.equal(recents.hiddenWorkspaces, 0)
-  const fresh = recents.rows[0]
+  const fresh = recents.rows.find((row) => row.id === 'new')
   assert.equal(fresh.group, 'recent')
   assert.equal(fresh.title, '刚才的会话')
   assert.equal(fresh.unread, true)
@@ -705,23 +704,52 @@ test('recent chats follow the last action, not the clock', () => {
     recents.rows.map((row) => row.id),
     ['rolledBack', 'future', 'legacyNew', 'legacyOld', 'junk'],
   )
-  // 组之间也按最后操作：b 组里的会话后操作，整组排到 a 前面，哪怕它的时间早。
-  const grouped = buildSidebarRecents(
-    [
-      { id: 'a1', cwd: '/w/a', modified: iso(0), activityOrder: 3 },
-      { id: 'b1', cwd: '/w/b', modified: iso(-9 * 24 * 60 * MIN), activityOrder: 4 },
-      { id: 'n1', cwd: '/tmp/x', projectless: true, modified: iso(0), activityOrder: 1 },
-    ],
-    { items: [], shownIds: new Set(), currentId: '' },
-  )
+  // 组之间不跟最后操作走。没有保存顺序时按首次出现：b 后操作，也仍排在 a 后面。
+  const sessionsByWorkspace = [
+    { id: 'a1', cwd: '/w/a', modified: iso(0), activityOrder: 3 },
+    { id: 'b1', cwd: '/w/b', modified: iso(-9 * 24 * 60 * MIN), activityOrder: 4 },
+    { id: 'n1', cwd: '/tmp/x', projectless: true, modified: iso(0), activityOrder: 1 },
+  ]
+  const grouped = buildSidebarRecents(sessionsByWorkspace, {
+    items: [],
+    shownIds: new Set(),
+    currentId: '',
+  })
   assert.deepEqual(
     grouped.groups.map((group) => group.key),
-    ['/w/b', '/w/a', NO_WORKSPACE_KEY],
+    ['/w/a', '/w/b', NO_WORKSPACE_KEY],
   )
   assert.equal(grouped.groups[2].cwd, '')
+  // 用户保存的顺序生效：后操作的 b 不会插到 a 前面；没记过的无项目留在末尾。
+  const ordered = buildSidebarRecents(sessionsByWorkspace, {
+    items: [],
+    shownIds: new Set(),
+    currentId: '',
+    order: ['/w/b', '/w/a'],
+  })
+  assert.deepEqual(
+    ordered.groups.map((group) => group.key),
+    ['/w/b', '/w/a', NO_WORKSPACE_KEY],
+  )
+  // 再聊一句（活动序号更大）也不改组的位置；组内仍是后操作的在前。
+  const bumped = buildSidebarRecents(
+    [
+      ...sessionsByWorkspace,
+      { id: 'a2', cwd: '/w/a', modified: iso(-9 * 24 * 60 * MIN), activityOrder: 9 },
+    ],
+    { items: [], shownIds: new Set(), currentId: '', order: ['/w/b', '/w/a'] },
+  )
+  assert.deepEqual(
+    bumped.groups.map((group) => group.key),
+    ['/w/b', '/w/a', NO_WORKSPACE_KEY],
+  )
+  assert.deepEqual(
+    bumped.groups[1].rows.map((row) => row.id),
+    ['a2', 'a1'],
+  )
 })
 
-test('collapsed workspaces hide their chats except the open one, and only a few workspaces show', () => {
+test('collapsed workspaces hide their chats except the open one', () => {
   const sessions = [
     { id: 'a1', cwd: '/w/a', modified: iso(0), activityOrder: 9 },
     { id: 'a2', cwd: '/w/a', modified: iso(0), activityOrder: 8 },
@@ -755,22 +783,69 @@ test('collapsed workspaces hide their chats except the open one, and only a few 
     open.groups[0].rows.map((row) => row.id),
     ['a2'],
   )
+})
 
-  const spread = Array.from({ length: SIDEBAR_RECENT_WORKSPACE_LIMIT + 2 }, (_, index) => ({
-    id: `p${index}`,
-    cwd: `/w/p${index}`,
-    modified: iso(0),
-    activityOrder: 100 - index,
-  }))
-  const capped = buildSidebarRecents(spread, { items: [], shownIds: new Set(), currentId: '' })
-  assert.equal(capped.groups.length, SIDEBAR_RECENT_WORKSPACE_LIMIT)
-  assert.equal(capped.hiddenWorkspaces, 2)
-  // 正在看的会话所在的工作区排在后面也留着。
+test('recent workspaces stay listed past the old cap, in saved order, including empty registered projects', async () => {
+  // 活动最高的目录排在数组最后：以前会因为它最新而被顶到第一，超过 6 个时其余会被丢掉。
+  const spread = [
+    ...Array.from({ length: 8 }, (_, index) => ({
+      id: `p${index}`,
+      cwd: `/w/p${index}`,
+      modified: iso(0),
+      activityOrder: index + 1,
+    })),
+    { id: 'hot', cwd: '/w/hot', modified: iso(0), activityOrder: 100 },
+  ]
+  const all = buildSidebarRecents(spread, { items: [], shownIds: new Set(), currentId: '' })
+  assert.equal(all.groups.length, 9)
+  assert.equal(all.hiddenWorkspaces, 0)
+  assert.equal(all.groups.at(-1).key, '/w/hot')
+  assert.deepEqual(
+    all.rows.map((row) => row.id),
+    spread.map((session) => session.id),
+  )
+  // 未登记、有会话的目录也不丢掉；正在看的那个本来就在列表里，不必靠“例外”才出现。
   const keep = buildSidebarRecents(spread, {
     items: [],
     shownIds: new Set(),
-    currentId: `p${SIDEBAR_RECENT_WORKSPACE_LIMIT + 1}`,
+    currentId: 'hot',
   })
-  assert.equal(keep.groups.length, SIDEBAR_RECENT_WORKSPACE_LIMIT + 1)
-  assert.equal(keep.hiddenWorkspaces, 1)
+  assert.equal(keep.groups.length, 9)
+  assert.equal(keep.hiddenWorkspaces, 0)
+  assert.ok(keep.rows.some((row) => row.id === 'hot'))
+
+  // 登记过但还没有会话的项目始终在；已有会话的登记目录不重复。顺序跟保存的项目顺序，不跟活动。
+  const withEmpty = buildSidebarRecents(
+    [
+      { id: 'a', cwd: '/w/a', modified: iso(0), activityOrder: 1 },
+      { id: 'b', cwd: 'C:\\Work\\App', modified: iso(0), activityOrder: 8 },
+    ],
+    {
+      items: [],
+      shownIds: new Set(),
+      currentId: '',
+      registered: ['/w/empty', '/w/a/', 'D:\\New', 'C:\\Work\\App'],
+      order: ['/w/empty', 'c:/work/app', '/w/a'],
+    },
+  )
+  assert.deepEqual(
+    withEmpty.groups.map((group) => [group.key, group.count, group.cwd]),
+    [
+      ['/w/empty', 0, '/w/empty'],
+      ['c:/work/app', 1, 'C:\\Work\\App'],
+      ['/w/a', 1, '/w/a'],
+      ['d:/new', 0, 'D:\\New'],
+    ],
+  )
+  assert.equal(withEmpty.hiddenWorkspaces, 0)
+  assert.deepEqual(
+    withEmpty.rows.map((row) => row.id),
+    ['b', 'a'],
+  )
+
+  // 侧栏和 ⌥↑ / ⌥↓ 读的是同一份结果，并且把保存的顺序、登记项目传进去。
+  const hook = await readFile('src/features/board/useSidebarRecents.ts', 'utf8')
+  assert.match(hook, /useWorkspaceOrderStore\(\(state\) => state\.order\)/)
+  assert.match(hook, /useRegisteredProjectsStore\(\(state\) => state\.projects\)/)
+  assert.match(hook, /order,\s*registered,/)
 })
