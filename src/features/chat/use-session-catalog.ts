@@ -370,6 +370,8 @@ export function useSessionCatalog({ notify }: SessionCatalogOptions) {
         tools: [],
         approvals: [],
         queuedInputs: [],
+        model: created.model,
+        thinkingLevel: created.thinkingLevel,
         permissionMode: created.permissionMode || 'ask',
         executionMode: created.executionMode || 'approval-required',
         runMode: created.runMode || 'plan',

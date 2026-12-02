@@ -63,7 +63,7 @@ export function NewTaskDraftPanel({ draft }: { draft: NewTaskDraftChrome }) {
         draft={draft}
         messages={EMPTY_LIST}
         transcriptLoadState="ready"
-        model={draft.model || context.defaultModel}
+        model={draft.model}
         thinkingLevel={draft.thinkingLevel}
         availableThinkingLevels={draft.availableThinkingLevels}
         executionMode={draft.executionMode}
@@ -73,7 +73,7 @@ export function NewTaskDraftPanel({ draft }: { draft: NewTaskDraftChrome }) {
         queuedInputs={EMPTY_LIST}
         approvals={EMPTY_LIST}
         cwd={draft.cwd}
-        availableModels={context.availableModels}
+        availableModels={draft.availableModels}
         pendingAsset={pending}
         onAssetConsumed={context.onAssetConsumed}
         notify={context.notify}

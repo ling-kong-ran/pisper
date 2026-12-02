@@ -391,9 +391,13 @@ export function ModelThinkingControl({
   // 芯片与列表都用精简名：带路径前缀的模型 ID 只显示最后一段，完整名称放在悬停提示与列表第二行。
   const modelLabels = models.map((item) => item.label)
   const fullModelLabel = currentModel?.label || model.split('/').at(-1) || ''
-  const modelLabel = fullModelLabel
+  const shortModelLabel = fullModelLabel
     ? compactModelName(fullModelLabel, modelLabels)
     : t('chat:focusSession.toolbarModel')
+  const modelLabel =
+    currentModel && models.some((item) => item.key !== model && item.label === fullModelLabel)
+      ? `${model.split('/')[0]}/${shortModelLabel}`
+      : shortModelLabel
   const providerGroups = [
     ...models.reduce((groups, item) => {
       const group = groups.get(item.providerName) || []

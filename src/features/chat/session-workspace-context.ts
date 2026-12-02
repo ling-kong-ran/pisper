@@ -1,7 +1,7 @@
 // 会话页（桌面布局）的外壳契约：路由传入的页面形态，以及页头与检查器之间的开关通道。
 // 只放类型与上下文，不导入任何组件，页头、工作区与检查器都可以依赖它而不形成环。
 import { createContext, type ReactNode } from 'react'
-import type { SessionSummary } from '@/types/chat'
+import type { ModelOption, SessionSummary } from '@/types/chat'
 import type { SessionInspectorTab } from './session-inspector-store'
 
 // 会话页由应用壳注入：有值时单会话视图换成“页头 + 对话 + 检查器”的会话页布局，
@@ -37,8 +37,9 @@ export type NewTaskProjectVariant = 'chip' | 'header'
 export type NewTaskDraftChrome = {
   // 草稿的工作目录（不选项目时为空串）：斜杠命令按它列出 Prompt / Skill。
   cwd: string
-  // 草稿的派发选择（记在派发偏好里，切走再回来仍在）；模型为 provider/modelId。
+  // 默认模型与可选项来自同一份配置；provider/modelId 的手动选择只用于当前草稿。
   model: string
+  availableModels: ModelOption[]
   thinkingLevel: string
   availableThinkingLevels: string[]
   executionMode: string

@@ -112,14 +112,27 @@ function splitModel(model: string) {
 async function configure(sessionId: string, created: SessionSummary, request: BoardLaunchRequest) {
   // 只写与新会话默认值不同的选择，避免无谓的配置请求触发会话重载。
   const target = splitModel(request.model)
-  if (target && request.model !== created.model)
-    await chatApi.updateModel(sessionId, target.provider, target.modelId)
-  if (request.thinkingLevel && request.thinkingLevel !== created.thinkingLevel)
-    await chatApi.setThinkingLevel(sessionId, request.thinkingLevel)
-  if (request.executionMode && request.executionMode !== created.executionMode)
-    await chatApi.updateExecutionMode(sessionId, request.executionMode)
-  if (request.runMode !== 'plan' && request.runMode !== created.runMode)
-    await chatApi.updateRunMode(sessionId, request.runMode)
+  const session = { ...created }
+  if (target && request.model !== session.model) {
+    const updated = await chatApi.updateModel(sessionId, target.provider, target.modelId)
+    session.model =
+      typeof updated.model === 'string' && updated.model ? updated.model : request.model
+    if (typeof updated.thinkingLevel === 'string') session.thinkingLevel = updated.thinkingLevel
+  }
+  if (request.thinkingLevel && request.thinkingLevel !== session.thinkingLevel) {
+    const updated = await chatApi.setThinkingLevel(sessionId, request.thinkingLevel)
+    session.thinkingLevel = updated.thinkingLevel ?? request.thinkingLevel
+  }
+  if (request.executionMode && request.executionMode !== session.executionMode) {
+    const updated = await chatApi.updateExecutionMode(sessionId, request.executionMode)
+    session.executionMode = updated.executionMode ?? request.executionMode
+    session.permissionMode = updated.permissionMode ?? session.permissionMode
+  }
+  if (request.runMode !== 'plan' && request.runMode !== session.runMode) {
+    const updated = await chatApi.updateRunMode(sessionId, request.runMode)
+    session.runMode = updated.runMode ?? request.runMode
+  }
+  return session
 }
 
 export type PreparedLaunchSession = {
@@ -149,12 +162,11 @@ export async function prepareLaunchSession(
   }
   const sessionId = created.id
   try {
-    await configure(sessionId, created, request)
+    return { session: await configure(sessionId, created, request) }
   } catch (error) {
     await discardUnsentLaunchSession(sessionId)
     throw new BoardLaunchError('configure', error, sessionId)
   }
-  return { session: created }
 }
 
 export type BoardTaskMessage = {

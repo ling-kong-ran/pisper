@@ -7,14 +7,11 @@ import { useRegisteredProjectsStore } from '@/features/chat/registered-projects-
 import { useWorkspaceOrderStore } from '@/features/chat/workspace-order-store'
 import { startupQueryOptions } from '@/lib/startup-queries'
 import { useRuntimeCapabilitiesStore } from '@/stores/runtime-capabilities-store'
-import type { EntityRecord } from '@/types/chat'
+import type { EntityRecord, ModelOption } from '@/types/chat'
 import { defaultLaunchCwd, recentLaunchProjects, type LaunchProject } from './board-projects'
 import { useSessionListQuery } from './useSessionListQuery'
 
-export type LaunchModelOption = {
-  key: string
-  label: string
-  providerName: string
+export type LaunchModelOption = ModelOption & {
   thinkingLevels: string[]
 }
 
@@ -67,6 +64,8 @@ export function launchModelOptions(config: unknown): LaunchModelOption[] {
       return [
         {
           key: `${id}/${modelId}`,
+          provider: id,
+          modelId,
           label: text(model.name) || modelId,
           providerName: text(provider.name) || id,
           thinkingLevels: Array.isArray(model.thinkingLevels)
@@ -85,8 +84,10 @@ export function useLaunchOptions(): LaunchOptions {
   const registered = useRegisteredProjectsStore((state) => state.projects)
   const features = useRuntimeCapabilitiesStore((state) => state.capabilities.features)
   const models = useMemo(() => launchModelOptions(config.data), [config.data])
-  const defaultModel =
-    config.data?.provider && config.data?.model
+  const configuredDefault = `${text(config.data?.defaultProvider) || text(config.data?.provider)}/${text(config.data?.defaultModel) || text(config.data?.model)}`
+  const defaultModel = models.some((item) => item.key === configuredDefault)
+    ? configuredDefault
+    : config.data?.provider && config.data?.model
       ? `${config.data.provider}/${config.data.model}`
       : ''
   const list = sessions.data?.sessions

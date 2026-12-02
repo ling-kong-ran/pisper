@@ -55,8 +55,10 @@ function isRunMode(mode: string): mode is LaunchRunMode {
 }
 
 export function useNewTaskDraftChrome({
+  active,
   onError,
 }: {
+  active: boolean
   // 选目录失败等提示：交给宿主的全局提示。
   onError: (message: string) => void
 }): NewTaskDraftChrome {
@@ -76,9 +78,13 @@ export function useNewTaskDraftChrome({
     (state) => state.capabilities.features.workspaceFolders,
   )
 
-  // 记住的选择可能已失效（模型被移除、项目目录不再出现）：失效项退回 Runtime 默认，不清掉偏好。
-  const modelKnown = options.models.some((model) => model.key === defaults.model)
-  const model = modelKnown ? defaults.model : options.defaultModel
+  const [selectedModel, setSelectedModel] = useState('')
+  useEffect(() => {
+    if (!active) setSelectedModel('')
+  }, [active])
+  const model = options.models.some((item) => item.key === selectedModel)
+    ? selectedModel
+    : options.defaultModel
   const thinkingLevels = options.models.find((item) => item.key === model)?.thinkingLevels ?? []
   const thinkingLevel = thinkingLevels.includes(defaults.thinkingLevel)
     ? defaults.thinkingLevel
@@ -310,11 +316,15 @@ export function useNewTaskDraftChrome({
   return {
     cwd,
     model,
+    availableModels: options.models,
     thinkingLevel: shownThinking,
     availableThinkingLevels: thinkingLevels,
     executionMode,
     runMode,
-    onModelChange: (key) => defaults.rememberLaunch({ model: key, thinkingLevel: '' }),
+    onModelChange: (key) => {
+      setSelectedModel(key)
+      defaults.rememberLaunch({ thinkingLevel: '' })
+    },
     onThinkingLevelChange: (level) => defaults.rememberLaunch({ thinkingLevel: level }),
     onExecutionModeChange: (mode) => {
       if (!isExecutionMode(mode)) return false
@@ -335,7 +345,7 @@ export function useNewTaskDraftChrome({
         cwd,
         projectless,
         machine: onMachine ? { id: defaults.machineId, cwd: defaults.machineCwd } : null,
-        model: modelKnown ? model : '',
+        model,
         thinkingLevel,
         executionMode,
         runMode,

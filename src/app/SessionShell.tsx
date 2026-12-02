@@ -97,7 +97,10 @@ export function SessionShell({ context, ChatPage }: SessionShellProps) {
   // 聊天页在草稿与会话之间保持挂载，发出的第一条消息的运行流由它一路持有。
   const newRoute = sessionId === NEW_SESSION_ROUTE_ID
   const notify = context.notify
-  const draftChrome = useNewTaskDraftChrome({ onError: (message) => notify(message, 'error') })
+  const draftChrome = useNewTaskDraftChrome({
+    active: newRoute,
+    onError: (message) => notify(message, 'error'),
+  })
   const newTaskDraft = newRoute ? draftChrome : undefined
   const pageChrome = useMemo(
     () => ({

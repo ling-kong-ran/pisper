@@ -144,8 +144,8 @@ test('a remote machine choice is validated and leaving it goes back to local', (
     const left = mergeLaunchChoice(onMachine, choice)
     assert.deepEqual([left.machineId, left.machineCwd], ['', ''])
   }
-  // 换模型这类选择不影响落在哪台机器上。
-  assert.equal(mergeLaunchChoice(onMachine, { model: 'a/b' }).machineId, 'ssh_abcdefgh')
+  // 调整思考档位不影响落在哪台机器上。
+  assert.equal(mergeLaunchChoice(onMachine, { thinkingLevel: 'high' }).machineId, 'ssh_abcdefgh')
   assert.deepEqual(launchChoiceForProject('machine://ssh_abcdefgh/srv/app'), {
     machineId: 'ssh_abcdefgh',
     machineCwd: '/srv/app',
@@ -191,7 +191,6 @@ test('persisted board preferences are validated as untrusted data', () => {
       projectless: false,
       machineId: '',
       machineCwd: '',
-      model: 'openai/gpt-5',
       thinkingLevel: '',
       executionMode: 'approval-required',
       runMode: 'team',
@@ -202,7 +201,6 @@ test('persisted board preferences are validated as untrusted data', () => {
     projectless: false,
     machineId: '',
     machineCwd: '',
-    model: '',
     thinkingLevel: '',
     executionMode: '',
     runMode: 'plan',
@@ -214,8 +212,8 @@ test('choosing no project keeps the remembered folder, and picking a folder leav
   const projectless = mergeLaunchChoice(base, { projectless: true })
   assert.equal(projectless.projectless, true)
   assert.equal(projectless.cwd, '/work/pisper')
-  // 只改模型等其他设置不会退出“不选项目”。
-  assert.equal(mergeLaunchChoice(projectless, { model: 'openai/gpt-5' }).projectless, true)
+  // 只改思考档位不会退出“不选项目”。
+  assert.equal(mergeLaunchChoice(projectless, { thinkingLevel: 'high' }).projectless, true)
   const picked = mergeLaunchChoice(projectless, { cwd: '/work/other' })
   assert.deepEqual([picked.projectless, picked.cwd], [false, '/work/other'])
   // 只认字面量 true，偏好被篡改成字符串时不进入无项目模式。
@@ -1042,6 +1040,8 @@ test('preparing a new task creates and configures the session but never sends th
     launchRequest({ model: 'anthropic/claude-x', executionMode: 'workspace-write' }),
   )
   assert.equal(prepared.session.id, 'fresh')
+  assert.equal(prepared.session.model, 'anthropic/claude-x')
+  assert.equal(prepared.session.executionMode, 'workspace-write')
   // 第一条消息由会话页自己发送并持有运行流：这里不碰 /api/chat。
   assert.ok(!calls.some((call) => call.path === '/api/chat'))
   assert.ok(calls.some((call) => call.path === '/api/sessions/fresh/model'))

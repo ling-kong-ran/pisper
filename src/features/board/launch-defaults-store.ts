@@ -1,5 +1,5 @@
-// 启动台上次的选择：项目、模型、思考档位、审批模式与运行模式（Plan / 目标 / 团队）。
-// 只保存选择本身；模型是否仍可用、目录是否仍存在由启动台在派发前向 Runtime 校验。
+// 启动台上次的选择：项目、思考档位、审批模式与运行模式（Plan / 目标 / 团队）。
+// 模型只属于当前草稿；读取旧偏好时忽略其中的模型。
 // “完全访问”会跳过所有审批，且偏好经 Runtime 同步到其他客户端：它从不写入这里，
 // 只对启动台当前草稿生效；每次派发后回到上一次记住的安全模式（或 Runtime 默认的审批模式）。
 import { create } from 'zustand'
@@ -31,7 +31,6 @@ export type LaunchDefaults = {
   // 落到远程机器：有值时优先于 cwd 和 projectless。目录是对方机器上的绝对路径。
   machineId: string
   machineCwd: string
-  model: string
   thinkingLevel: string
   executionMode: LaunchSafeExecutionMode | ''
   runMode: LaunchRunMode
@@ -59,7 +58,6 @@ export const DEFAULT_LAUNCH_DEFAULTS: LaunchDefaults = {
   projectless: false,
   machineId: '',
   machineCwd: '',
-  model: '',
   thinkingLevel: '',
   executionMode: '',
   runMode: 'plan',
@@ -78,8 +76,6 @@ export function normalizeLaunchDefaults(value: unknown): LaunchDefaults {
     projectless: source.projectless === true,
     machineId: boundedText(source.machineId, 64, /^(?:ssh|env)_[A-Za-z0-9_-]{8,32}$/),
     machineCwd: boundedText(source.machineCwd, 4096),
-    // provider/modelId；不在这里判断是否已配置，避免 Runtime 暂不可达时清掉用户的选择。
-    model: boundedText(source.model, 256),
     // 未来档位名称未知，只接受短的小写标识。
     thinkingLevel: boundedText(source.thinkingLevel, 32, /^[a-z][a-z0-9_-]*$/),
     executionMode: safeLaunchExecutionMode(source.executionMode),
@@ -118,7 +114,7 @@ export const useLaunchDefaultsStore = create<LaunchDefaultsState>()(
     (set, get) => ({
       ...DEFAULT_LAUNCH_DEFAULTS,
       rememberLaunch: (choice) => {
-        const { cwd, projectless, machineId, machineCwd, model, thinkingLevel } = get()
+        const { cwd, projectless, machineId, machineCwd, thinkingLevel } = get()
         const { executionMode, runMode } = get()
         set(
           mergeLaunchChoice(
@@ -127,7 +123,6 @@ export const useLaunchDefaultsStore = create<LaunchDefaultsState>()(
               projectless,
               machineId,
               machineCwd,
-              model,
               thinkingLevel,
               executionMode,
               runMode,
@@ -147,7 +142,6 @@ export const useLaunchDefaultsStore = create<LaunchDefaultsState>()(
         projectless,
         machineId,
         machineCwd,
-        model,
         thinkingLevel,
         executionMode,
         runMode,
@@ -156,7 +150,6 @@ export const useLaunchDefaultsStore = create<LaunchDefaultsState>()(
         projectless,
         machineId,
         machineCwd,
-        model,
         thinkingLevel,
         executionMode,
         runMode,

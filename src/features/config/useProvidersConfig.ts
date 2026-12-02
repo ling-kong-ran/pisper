@@ -3,6 +3,7 @@
 // 连接/模型走独立配置 API；工作台持有短期草稿，hook 管理已提交快照。
 // 同文件导出 useProviderDiscovery（本地 Provider 扫描/导入）。
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { invalidateStartupQuery, queryClient, startupQueryOptions } from '@/lib/startup-queries'
 import { apiJson } from '@/lib/api'
 import { providerApi } from './provider-api'
 import type { Notify } from '@/app/route-context'
@@ -74,6 +75,8 @@ export function useProvidersConfig({ notify, requestConfirm, t }: UseProvidersCo
   const applyConfig = useCallback((data: ConfigData) => {
     // A delayed catalog response predates this explicit save and must not undo it.
     configRevision.current += 1
+    queryClient.setQueryData(startupQueryOptions('config').queryKey, data)
+    void invalidateStartupQuery('config')
     setConfig(data)
     setLoading(false)
     setError('')
