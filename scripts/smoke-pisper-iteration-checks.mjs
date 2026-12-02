@@ -165,7 +165,9 @@ export async function verifyPisperIteration({
       const scaled = await context.newPage()
       const card = scaled.locator('[data-board-card="fx-standard"]')
       // 规格 v2：会话页的泳道条换成应用侧栏，侧栏行与界面同为 14（随界面字号缩放）。
-      const row = scaled.locator('[data-shell-sidebar] [data-sidebar-row="fx-standard"]')
+      const row = scaled.locator(
+        '[data-sidebar-group="attention"] [data-sidebar-row="fx-standard"]',
+      )
       // 字号断言取文本所在元素（没有子元素、文字等于标题）的计算字号。
       const titleFont = (scope, title) =>
         scope.evaluate((root, text) => {

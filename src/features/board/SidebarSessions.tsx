@@ -1,6 +1,4 @@
-// 侧栏会话分组（规格 v2 第 2.1、2.2、2.8 节）：需要你 → 运行中 → 排队 → 最近 → 全部会话。
-// 需要你、运行中常驻（为 0 时只留标题）；“最近”取代原来的置顶与今天完成：其余未归档会话按工作区分组、
-// 组可收起，组内置顶在前、再按最后操作的入栈顺序取前几条，只有一行标题（sidebar-recents）。
+// 侧栏依次列出状态、跨项目最近会话和按用户顺序排列的项目。
 // 数据只读看板 store（useSidebarModel），与全部代理、手机标签栏同一个所有者，不新开轮询。
 // 会话行是带 href 的链接（新标签打开、复制链接照常可用），当前会话行带 aria-current="page"。
 // 需要你行悬停或聚焦 80ms 后，右侧时长换成快捷处理：普通批准“拒绝 D · 允许 A”，其余“打开 ↵”；
@@ -20,7 +18,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useHref } from 'react-router-dom'
-import { ChevronRight, History, Pin } from 'lucide-react'
+import { Bot, ChevronRight, History, Pin } from 'lucide-react'
 import type { BoardLane } from '@shared/session-board-status.mjs'
 import type { Notify } from '@/app/route-context'
 import { sessionPath } from '@/app/routes'
@@ -29,7 +27,7 @@ import { StatusGlyph } from '@/components/app/StatusGlyph'
 import type { PromptDialogOptions } from '@/hooks/useAppDialog'
 import { ariaKeyShortcuts } from '@/lib/shortcut-aria'
 import { matchesBoardShortcut } from '@/lib/shortcuts'
-import { workspaceName } from '@/lib/format'
+import { relativeTime, workspaceName } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { BotAvatarBadge } from '@/features/bots/public-avatar'
@@ -152,14 +150,17 @@ export function SidebarCommands({
     alertSnapshotRef.current = snapshot
     if (alerts.length) onAlertsRef.current?.(alerts)
   }, [items, isLoading])
-  const recents = useSidebarRecents(model, items, sessions, renderedSessionId ?? '')
+  const recents = useSidebarRecents(items, sessions, renderedSessionId ?? '')
   const modelRef = useRef(model)
   modelRef.current = model
-  // ⌥↑ / ⌥↓ 按看得见的顺序：常驻的状态组，再是“最近”。
+  // ⌥↑ / ⌥↓ 按看得见的顺序：状态组、最近会话、项目内可见会话，重复项按首次出现的位置导航。
   const visibleOrderRef = useRef<string[]>([])
   visibleOrderRef.current = [
-    ...sidebarStatusGroups(model).flatMap((group) => group.rows.map((row) => row.id)),
-    ...recents.rows.map((row) => row.id),
+    ...new Set([
+      ...sidebarStatusGroups(model).flatMap((group) => group.rows.map((row) => row.id)),
+      ...recents.recentRows.map((row) => row.id),
+      ...recents.rows.map((row) => row.id),
+    ]),
   ]
   const propsRef = useRef({ resolveCurrentId, onOpenSession })
   propsRef.current = { resolveCurrentId, onOpenSession }
@@ -419,7 +420,7 @@ export function SidebarSessions({
 }: SidebarSessionsProps) {
   const { t } = useI18n()
   const { model, items, sessions, isLoading, error, refetch } = useSidebarModel()
-  const recents = useSidebarRecents(model, items, sessions, currentId)
+  const recents = useSidebarRecents(items, sessions, currentId)
   const projects = useCatalogProjects()
   const projectLabels = useMemo(
     () => new Map(projects.map((project) => [project.key, project.label])),
@@ -572,6 +573,18 @@ export function SidebarSessions({
     onKeyDown: onRowKeyDown,
     drawer,
   }
+  const renderRecentRow = (row: SidebarRecentGroup['rows'][number], showTime: boolean) => (
+    <SidebarRowItem
+      key={row.id}
+      row={row}
+      href={hrefFor(row.id)}
+      current={row.id === currentId}
+      hidden={false}
+      fresh={false}
+      showTime={showTime}
+      {...rowProps}
+    />
+  )
   return (
     <div ref={rootRef} data-sidebar-groups className="flex flex-col gap-3 pb-2">
       {Boolean(error) && model.groups.every((group) => group.count === 0) ? (
@@ -620,7 +633,24 @@ export function SidebarSessions({
         >
           {t('board:sidebar.group.recent')}
         </h2>
-        {recents.groups.length ? (
+        {recents.recentRows.length ? (
+          <ul className="m-0 flex list-none flex-col gap-px p-0">
+            {recents.recentRows.map((row) => renderRecentRow(row, true))}
+          </ul>
+        ) : (
+          <p className="px-2.5 text-xs leading-7 text-content-faint">
+            {t('board:sidebar.emptyRecent')}
+          </p>
+        )}
+      </section>
+      {recents.groups.length > 0 && (
+        <section aria-labelledby="sidebar-group-projects" data-sidebar-group="projects">
+          <h2
+            id="sidebar-group-projects"
+            className="m-0 flex h-7 items-center px-2.5 text-xs font-medium text-content-muted"
+          >
+            {t('board:sidebar.group.projects')}
+          </h2>
           <div className="flex flex-col gap-1">
             {recents.groups.map((group) => (
               <SidebarWorkspaceGroup
@@ -633,33 +663,12 @@ export function SidebarSessions({
                 onCollapsedChange={(collapsed) => setWorkspaceCollapsed(group.key, collapsed)}
                 onExpandedChange={(expanded) => setWorkspaceExpanded(group.key, expanded)}
               >
-                {(rows) =>
-                  rows.map((row) => (
-                    <SidebarRowItem
-                      key={row.id}
-                      row={row}
-                      href={hrefFor(row.id)}
-                      current={row.id === currentId}
-                      hidden={false}
-                      fresh={false}
-                      {...rowProps}
-                    />
-                  ))
-                }
+                {(rows) => rows.map((row) => renderRecentRow(row, false))}
               </SidebarWorkspaceGroup>
             ))}
-            {recents.hiddenWorkspaces > 0 && (
-              <MoreLink plain onClick={onOpenHistory}>
-                {t('board:sidebar.moreWorkspaces', { count: recents.hiddenWorkspaces })}
-              </MoreLink>
-            )}
           </div>
-        ) : (
-          <p className="px-2.5 text-xs leading-7 text-content-faint">
-            {t('board:sidebar.emptyRecent')}
-          </p>
-        )}
-      </section>
+        </section>
+      )}
       <a
         href={root.replace(/\/$/, '') + '/chat/history'}
         className="flex h-8 items-center gap-2 rounded-[var(--r-md)] px-2.5 text-[13px] text-content-muted transition-colors duration-(--d-fast) hover:bg-surface-hover hover:text-content-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus pointer-coarse:h-11"
@@ -841,6 +850,7 @@ function SidebarRowItem({
   denyBinding,
   onKeyDown,
   drawer = false,
+  showTime = false,
 }: {
   row: SidebarRow
   href: string
@@ -853,8 +863,9 @@ function SidebarRowItem({
   denyBinding: string | null
   onKeyDown: (event: ReactKeyboardEvent<HTMLAnchorElement>, row: SidebarRow) => void
   drawer?: boolean
+  showTime?: boolean
 }) {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const itemRef = useRef<HTMLLIElement>(null)
   const ringRef = useRef<HTMLSpanElement>(null)
   const quickRef = useRef<HTMLDivElement>(null)
@@ -900,12 +911,12 @@ function SidebarRowItem({
     return () => observer.disconnect()
   }, [])
 
-  // “最近”里的会话照 Claude 桌面端的侧栏：只有一行标题（未读加圆点、置顶加图钉），不画状态图标与时刻；
+  // 项目行只显示标题与未读、置顶标记；跨项目最近行也显示修改时间。
   // 状态要紧的会话已经在上面的需要你 / 运行中里。悬停时右侧照样出现 ⋯。
   const plain = row.group === 'recent'
   let meta = ''
   let reason = ''
-  if (plain) meta = ''
+  if (plain) meta = showTime && row.at !== null ? relativeTime(row.at, language) : ''
   else if (row.group === 'attention') {
     meta = formatSidebarWait(row.waitingSince === null ? null : now - row.waitingSince)
     reason = reasonText(t, row.reasons)
@@ -999,6 +1010,13 @@ function SidebarRowItem({
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-baseline gap-1.5">
+            {plain && row.botSession && !row.bot && (
+              <Bot
+                role="img"
+                aria-label={t('errors:subject.bot')}
+                className="size-4 shrink-0 self-center"
+              />
+            )}
             {row.bot && (
               <BotAvatarBadge
                 character={row.bot.character}
@@ -1013,7 +1031,7 @@ function SidebarRowItem({
                 row.group === 'done' && 'text-content-secondary',
               )}
             >
-              {row.title}
+              {row.title || t('chat:chatHistoryPage.untitledChat')}
             </span>
             {plain && row.pinned && (
               <Pin

@@ -629,34 +629,38 @@ test('the sidebar keeps needs-you and running in place and lists recent chats be
     { id: 'pinned', name: '置顶的旧会话', cwd: '/w/a', modified: iso(-9 * day), pinned: true },
     { id: 'archived', name: '归档的', modified: iso(0), archived: true },
     { id: 'draft', name: '空草稿', modified: iso(0), messageCount: 0 },
+    { id: 'bot', name: '助手', botId: 'helper', cwd: '/w/b', activityOrder: 1 },
     { id: 'waiting', name: '等你批准', modified: iso(0) },
   ]
   const recents = buildSidebarRecents(sessions, {
     items: [],
-    shownIds: new Set(['waiting']),
     currentId: '',
   })
   // 按工作区分组：组按首次出现（没有保存的项目顺序时），不按组里最近的会话；
-  // 组内置顶在前。归档、空草稿与上面状态组里的不列。b 更近，但 a 先出现，所以 a 在前。
+  // 组内置顶在前。归档不列。b 更近，但 a 先出现，所以 a 在前。
   assert.deepEqual(
     recents.groups.map((group) => [group.key, group.rows.map((row) => row.id)]),
     [
       ['/w/a', ['pinned', 'old']],
-      ['/w/b', ['new']],
+      ['/w/b', ['bot', 'new']],
+      [NO_WORKSPACE_KEY, ['draft', 'waiting']],
     ],
   )
   assert.deepEqual(
     recents.rows.map((row) => row.id),
-    ['pinned', 'old', 'new'],
+    ['pinned', 'old', 'bot', 'new', 'draft', 'waiting'],
   )
-  assert.equal(recents.hiddenWorkspaces, 0)
   const fresh = recents.rows.find((row) => row.id === 'new')
   assert.equal(fresh.group, 'recent')
   assert.equal(fresh.title, '刚才的会话')
   assert.equal(fresh.unread, true)
-  // 空草稿只有正在看时才列出（侧栏里得找得到当前会话）。
+  assert.deepEqual(
+    recents.recentRows.map((row) => row.id),
+    ['bot', 'draft', 'waiting', 'new', 'old'],
+  )
+  // 空会话也可从最近列表打开。
   assert.ok(
-    buildSidebarRecents(sessions, { items: [], shownIds: new Set(), currentId: 'draft' }).rows.some(
+    buildSidebarRecents(sessions, { items: [], currentId: 'draft' }).rows.some(
       (row) => row.id === 'draft',
     ),
   )
@@ -670,17 +674,16 @@ test('recent chats stop at the limit but always keep the open chat', () => {
     modified: iso(-index * MIN),
   }))
   const last = `s${SIDEBAR_RECENT_LIMIT + 2}`
-  const plain = buildSidebarRecents(many, { items: [], shownIds: new Set(), currentId: '' })
+  const plain = buildSidebarRecents(many, { items: [], currentId: '' })
   assert.equal(plain.rows.length, SIDEBAR_RECENT_LIMIT)
   assert.equal(plain.groups[0].hidden, 3)
   assert.equal(plain.groups[0].count, SIDEBAR_RECENT_LIMIT + 3)
-  const open = buildSidebarRecents(many, { items: [], shownIds: new Set(), currentId: last })
+  const open = buildSidebarRecents(many, { items: [], currentId: last })
   assert.equal(open.rows.at(-1).id, last)
   assert.equal(open.groups[0].hidden, 2)
   // 显示更多：这一组全部列出，不再有截掉的条数。
   const expanded = buildSidebarRecents(many, {
     items: [],
-    shownIds: new Set(),
     currentId: '',
     expanded: new Set(['/w/a']),
   })
@@ -699,7 +702,7 @@ test('recent chats follow the last action, not the clock', () => {
     { id: 'legacyOld', cwd: '/w/a', modified: iso(-60 * MIN), activityOrder: 0 },
     { id: 'junk', cwd: '/w/a', modified: iso(-120 * MIN), activityOrder: -3 },
   ]
-  const recents = buildSidebarRecents(sessions, { items: [], shownIds: new Set(), currentId: '' })
+  const recents = buildSidebarRecents(sessions, { items: [], currentId: '' })
   assert.deepEqual(
     recents.rows.map((row) => row.id),
     ['rolledBack', 'future', 'legacyNew', 'legacyOld', 'junk'],
@@ -712,7 +715,6 @@ test('recent chats follow the last action, not the clock', () => {
   ]
   const grouped = buildSidebarRecents(sessionsByWorkspace, {
     items: [],
-    shownIds: new Set(),
     currentId: '',
   })
   assert.deepEqual(
@@ -723,7 +725,6 @@ test('recent chats follow the last action, not the clock', () => {
   // 用户保存的顺序生效：后操作的 b 不会插到 a 前面；没记过的无项目留在末尾。
   const ordered = buildSidebarRecents(sessionsByWorkspace, {
     items: [],
-    shownIds: new Set(),
     currentId: '',
     order: ['/w/b', '/w/a'],
   })
@@ -737,7 +738,7 @@ test('recent chats follow the last action, not the clock', () => {
       ...sessionsByWorkspace,
       { id: 'a2', cwd: '/w/a', modified: iso(-9 * 24 * 60 * MIN), activityOrder: 9 },
     ],
-    { items: [], shownIds: new Set(), currentId: '', order: ['/w/b', '/w/a'] },
+    { items: [], currentId: '', order: ['/w/b', '/w/a'] },
   )
   assert.deepEqual(
     bumped.groups.map((group) => group.key),
@@ -757,7 +758,6 @@ test('collapsed workspaces hide their chats except the open one', () => {
   ]
   const collapsed = buildSidebarRecents(sessions, {
     items: [],
-    shownIds: new Set(),
     currentId: '',
     collapsed: new Set(['/w/a']),
   })
@@ -775,7 +775,6 @@ test('collapsed workspaces hide their chats except the open one', () => {
   )
   const open = buildSidebarRecents(sessions, {
     items: [],
-    shownIds: new Set(),
     currentId: 'a2',
     collapsed: new Set(['/w/a']),
   })
@@ -796,9 +795,8 @@ test('recent workspaces stay listed past the old cap, in saved order, including 
     })),
     { id: 'hot', cwd: '/w/hot', modified: iso(0), activityOrder: 100 },
   ]
-  const all = buildSidebarRecents(spread, { items: [], shownIds: new Set(), currentId: '' })
+  const all = buildSidebarRecents(spread, { items: [], currentId: '' })
   assert.equal(all.groups.length, 9)
-  assert.equal(all.hiddenWorkspaces, 0)
   assert.equal(all.groups.at(-1).key, '/w/hot')
   assert.deepEqual(
     all.rows.map((row) => row.id),
@@ -807,11 +805,9 @@ test('recent workspaces stay listed past the old cap, in saved order, including 
   // 未登记、有会话的目录也不丢掉；正在看的那个本来就在列表里，不必靠“例外”才出现。
   const keep = buildSidebarRecents(spread, {
     items: [],
-    shownIds: new Set(),
     currentId: 'hot',
   })
   assert.equal(keep.groups.length, 9)
-  assert.equal(keep.hiddenWorkspaces, 0)
   assert.ok(keep.rows.some((row) => row.id === 'hot'))
 
   // 登记过但还没有会话的项目始终在；已有会话的登记目录不重复。顺序跟保存的项目顺序，不跟活动。
@@ -822,7 +818,6 @@ test('recent workspaces stay listed past the old cap, in saved order, including 
     ],
     {
       items: [],
-      shownIds: new Set(),
       currentId: '',
       registered: ['/w/empty', '/w/a/', 'D:\\New', 'C:\\Work\\App'],
       order: ['/w/empty', 'c:/work/app', '/w/a'],
@@ -837,7 +832,6 @@ test('recent workspaces stay listed past the old cap, in saved order, including 
       ['d:/new', 0, 'D:\\New'],
     ],
   )
-  assert.equal(withEmpty.hiddenWorkspaces, 0)
   assert.deepEqual(
     withEmpty.rows.map((row) => row.id),
     ['b', 'a'],

@@ -1,11 +1,5 @@
-// 侧栏“最近”（取代原来的“今天完成”）：上面状态组（需要你、运行中、排队）之外的未归档会话，
-// 按工作区分组、组可收起。组内排序看“最后操作”的入栈序号（activityOrder：新建、发消息、打开会话），
-// 不看时间——开发测试时会改系统时间；没入栈过的旧会话（序号 0）排在后面，再按修改时间。
-// 组内置顶的在前。组之间跟用户保存的项目顺序（orderWorkspaceGroups），不跟组里最新的会话走，
-// 所以打开或发消息不会把整个项目顶上去；还没记过位置的目录留在末尾，保持传入时的先后。
-// 已登记的项目即使还没有会话也列出。不按个数丢掉项目：有会话的目录（含未登记的）都留在列表里，
-// 无项目会话仍归成一组，而不是按各自的临时文件夹拆开后再静默丢掉。每组默认几条，更早的用“显示更多”。
-// 纯函数，不读 store：侧栏、手机抽屉和测试共用。
+// “最近”跨项目按最后活动排列；项目使用保存的顺序，组内置顶在前。
+// 两种视图共享同一行数据，收起项目只影响项目视图。
 import type { SessionSummary } from '@/types/chat'
 import {
   orderWorkspaceGroups,
@@ -68,7 +62,6 @@ export function buildSidebarRecents(
   sessions: readonly RecentSession[],
   {
     items,
-    shownIds,
     currentId,
     collapsed = new Set(),
     expanded = new Set(),
@@ -78,8 +71,6 @@ export function buildSidebarRecents(
   }: {
     // 看板卡片：有卡片的会话沿用它的状态与 Bot 头像。
     items: readonly Pick<BoardItem, 'id' | 'status' | 'lane' | 'bot'>[]
-    // 上面状态组里已经列出的会话。
-    shownIds: ReadonlySet<string>
     currentId: string
     // 收起的工作区、点了“显示更多”的工作区（sessionWorkspaceKey）。
     collapsed?: ReadonlySet<string>
@@ -90,28 +81,20 @@ export function buildSidebarRecents(
     // 登记的项目目录（registered-projects）。还没有会话的也会列出。
     registered?: readonly string[]
   },
-): { groups: SidebarRecentGroup[]; rows: SidebarRecentRow[]; hiddenWorkspaces: number } {
+): { groups: SidebarRecentGroup[]; rows: SidebarRecentRow[]; recentRows: SidebarRecentRow[] } {
   const cards = new Map(items.map((item) => [item.id, item]))
   const seen = new Set<string>()
   const byWorkspace = new Map<string, { key: string; cwd: string; rows: SidebarRecentRow[] }>()
   for (const session of sessions) {
     if (!session || typeof session.id !== 'string' || !session.id || seen.has(session.id)) continue
     seen.add(session.id)
-    if (session.archived === true || shownIds.has(session.id)) continue
-    // Bot 的长期会话在侧栏的 Bots 分区里，不在“最近”里再列一遍。
-    if (session.botId) continue
-    // 没发过消息的空草稿不算会话（与看板、历史会话一致）；正在看的那个除外，侧栏里得找得到它。
-    if (
-      typeof session.messageCount === 'number' &&
-      session.messageCount <= 0 &&
-      session.id !== currentId
-    )
-      continue
+    if (session.archived === true) continue
     const card = cards.get(session.id)
     const key = sessionWorkspaceKey(session)
     const workspace = byWorkspace.get(key) ?? { key, cwd: sessionWorkspaceCwd(session), rows: [] }
     workspace.rows.push({
       group: 'recent',
+      botSession: Boolean(session.botId),
       id: session.id,
       title: boardSessionTitle(session as SessionSummary),
       ...(card?.bot ? { bot: card.bot } : {}),
@@ -124,7 +107,11 @@ export function buildSidebarRecents(
     })
     byWorkspace.set(key, workspace)
   }
-  // 组内：置顶在前，其余按最后操作。组的先后不看这条，避免一聊天整组就跳到顶上。
+  const recentRows = [...byWorkspace.values()]
+    .flatMap((group) => group.rows)
+    .sort(byRecency)
+    .slice(0, limit)
+  // 项目内置顶在前；跨项目的最近会话只看最后活动。
   const listed = [...byWorkspace.values()].map((workspace) => {
     workspace.rows.sort(
       (left, right) => Number(right.pinned) - Number(left.pinned) || byRecency(left, right),
@@ -165,7 +152,6 @@ export function buildSidebarRecents(
   return {
     groups,
     rows: groups.flatMap((group) => group.rows),
-    // 项目不再按个数截掉；留下字段是因为侧栏还读它。未登记、有会话的目录也在 groups 里。
-    hiddenWorkspaces: 0,
+    recentRows,
   }
 }

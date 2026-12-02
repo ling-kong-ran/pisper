@@ -40,7 +40,7 @@ test('rapid option-arrow presses start from the switch that has not committed ye
   )
   assert.match(
     sidebar,
-    /visibleOrderRef\.current = \[\s*\.\.\.sidebarStatusGroups\(model\)\.flatMap\(\(group\) => group\.rows\.map\(\(row\) => row\.id\)\),\s*\.\.\.recents\.rows\.map\(\(row\) => row\.id\),\s*\]/,
+    /visibleOrderRef\.current = \[\s*\.\.\.new Set\(\[\s*\.\.\.sidebarStatusGroups\(model\)\.flatMap\(\(group\) => group\.rows\.map\(\(row\) => row\.id\)\),\s*\.\.\.recents\.recentRows\.map\(\(row\) => row\.id\),\s*\.\.\.recents\.rows\.map\(\(row\) => row\.id\),\s*\]\)/,
   )
 })
 

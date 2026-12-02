@@ -886,7 +886,9 @@ async function verifyPhoneShell(boardSessions) {
   await page.locator('[data-phone-menu]').click()
   const drawer = page.locator('[data-phone-drawer]')
   await drawer.waitFor()
-  await drawer.locator('[data-sidebar-row="fx-standard"]').waitFor({ timeout: 30000 })
+  await drawer
+    .locator('[data-sidebar-group="attention"] [data-sidebar-row="fx-standard"]')
+    .waitFor({ timeout: 30000 })
   await drawer
     .locator('[data-sidebar-item="fx-standard"] [data-sidebar-drawer-actions]')
     .waitFor({ timeout: 20000 })
@@ -1719,7 +1721,7 @@ async function verifyTablet(boardSessions) {
   await page.screenshot({ path: join(output, 'tablet-board.png') })
   await page.goto(app.url + `/#/board/${BOARD_SESSION_ID}`)
   const currentRow = page.locator(
-    `[data-shell-sidebar] [data-sidebar-row="${BOARD_SESSION_ID}"][aria-current="page"]`,
+    `[data-sidebar-group="running"] [data-sidebar-row="${BOARD_SESSION_ID}"][aria-current="page"]`,
   )
   await currentRow.waitFor({ timeout: 30000 })
   const workspaceMode = await page

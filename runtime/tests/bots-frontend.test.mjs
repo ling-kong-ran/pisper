@@ -212,7 +212,7 @@ test('a bot thread session carries its bot onto board cards only while Bots is o
 
 test('bot sessions carry their bot and folder, and vanish while Bots is off', async () => {
   // Bot 在执行节点上时会话 cwd 只是大脑这边的占位目录：列表带上 Bot 的目录（归组与看板筛选按它）
-  // 与 botId（侧栏“最近”不重复列出，会话页头换成 Bot）。实验开关关掉时 Bot 的会话不出现。
+  // 与 botId（侧栏和会话页头用它标识 Bot）。实验开关关掉时 Bot 的会话不出现。
   const placeholder = '/data/executor-sessions/env_testmachine1'
   let enabled = true
   const runtime = {

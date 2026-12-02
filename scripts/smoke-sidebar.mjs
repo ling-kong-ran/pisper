@@ -115,6 +115,7 @@ async function openSession(context, label) {
   await page.locator('.focus-composer textarea').first().waitFor({ timeout: 60_000 })
   await page
     .locator(`[data-sidebar-row="${BOARD_SESSION_ID}"][aria-current="page"]`)
+    .first()
     .waitFor({ timeout: 30_000 })
   return page
 }
@@ -183,7 +184,10 @@ async function geometry(page, label) {
         const box = element.getBoundingClientRect()
         if (!box.width || !box.height || box.bottom > innerHeight) return false
         if (box.left < sidebar.left - 0.5 || box.right > sidebar.right + 0.5) return true
-        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        const centerY = box.top + box.height / 2
+        const clip = element.closest('[data-sidebar-scroll]')?.getBoundingClientRect()
+        if (clip && (centerY < clip.top || centerY >= clip.bottom)) return false
+        const hit = document.elementFromPoint(box.left + box.width / 2, centerY)
         return Boolean(hit && !element.contains(hit) && !hit.contains(element))
       })
       .map((element) => element.getAttribute('data-sidebar-row') ?? element.outerHTML.slice(0, 60))
@@ -267,9 +271,7 @@ try {
         (theme) => document.documentElement.dataset.theme === theme,
         colorScheme,
       )
-      await page
-        .locator('[data-sidebar-group="recent"] [data-sidebar-row="fx-done-unread"]')
-        .waitFor()
+      await page.locator('[data-sidebar-group="recent"] [data-sidebar-row]').first().waitFor()
       await settle(page)
       const expanded = await geometry(page, `${label} expanded`)
       assert.equal(expanded.sidebar, 268, `${label}: the sidebar stays expanded at 268px`)
@@ -335,8 +337,8 @@ try {
       colorScheme: 'light',
     })
     const page = await openSession(context, 'quick actions')
-    const row = (id) => page.locator(`[data-sidebar-row="${id}"]`)
-    const item = (id) => page.locator(`[data-sidebar-item="${id}"]`)
+    const row = (id) => page.locator(`[data-sidebar-row="${id}"]`).first()
+    const item = (id) => page.locator(`[data-sidebar-item="${id}"]`).first()
     assert.match(
       await row('fx-standard').getAttribute('aria-label'),
       /^补充登录模块的单元测试，等你批准，已等 /,
@@ -473,8 +475,8 @@ try {
       },
     )
     const page = await openSession(context, 'two approvals')
-    const row = page.locator('[data-sidebar-row="fx-standard"]')
-    const item = page.locator('[data-sidebar-item="fx-standard"]')
+    const row = page.locator('[data-sidebar-group="attention"] [data-sidebar-row="fx-standard"]')
+    const item = page.locator('[data-sidebar-group="attention"] [data-sidebar-item="fx-standard"]')
     await row.hover()
     const approve = item.getByRole('button', { name: /^允许/ })
     await approve.waitFor({ timeout: 20_000 })
@@ -620,14 +622,16 @@ try {
     const page = await openSession(context, 'keyboard')
     const prompt = page.locator('.focus-composer textarea').first()
     // 详情就绪（一步允许可用）后再测 A。
-    await page.locator('[data-sidebar-row="fx-standard"]').hover()
+    await page.locator('[data-sidebar-group="attention"] [data-sidebar-row="fx-standard"]').hover()
     await page
-      .locator('[data-sidebar-item="fx-standard"]')
+      .locator('[data-sidebar-group="attention"] [data-sidebar-item="fx-standard"]')
       .getByRole('button', { name: /^允许/ })
       .waitFor({ timeout: 20_000 })
-    await page.locator('[data-sidebar-row="fx-standard-2"]').hover()
     await page
-      .locator('[data-sidebar-item="fx-standard-2"]')
+      .locator('[data-sidebar-group="attention"] [data-sidebar-row="fx-standard-2"]')
+      .hover()
+    await page
+      .locator('[data-sidebar-group="attention"] [data-sidebar-item="fx-standard-2"]')
       .getByRole('button', { name: /^允许/ })
       .waitFor({ timeout: 20_000 })
 
@@ -674,7 +678,9 @@ try {
       [['/api/sessions/fx-standard/approvals/approval-standard', { approved: true }]],
     )
     assert.notEqual(await activeRow(page), 'fx-standard', 'focus moves on to a following row')
-    await page.locator('[data-sidebar-row="fx-standard-2"]').focus()
+    await page
+      .locator('[data-sidebar-group="attention"] [data-sidebar-row="fx-standard-2"]')
+      .focus()
     await page.keyboard.press('KeyD')
     await page.waitForFunction(
       () =>
@@ -685,7 +691,7 @@ try {
     assert.deepEqual(fixture.posts.at(-1).body, { approved: false })
     assert.equal(fixture.posts.length, 2)
     // critical 行聚焦后 A 什么都不发。
-    await page.locator('[data-sidebar-row="fx-critical"]').focus()
+    await page.locator('[data-sidebar-group="attention"] [data-sidebar-row="fx-critical"]').focus()
     await page.keyboard.press('KeyA')
     await page.waitForTimeout(300)
     assert.equal(fixture.posts.length, 2, 'A on a critical row sends nothing')
@@ -731,18 +737,23 @@ try {
     )
 
     // ⌥↓ / ⌥↑：按侧栏可见顺序、replace（历史长度不变）。
-    const order = await page.evaluate(() =>
-      [...document.querySelectorAll('[data-sidebar-groups] [data-sidebar-row]')].map((row) =>
-        row.getAttribute('data-sidebar-row'),
+    const order = await page.evaluate(() => [
+      ...new Set(
+        [...document.querySelectorAll('[data-sidebar-groups] [data-sidebar-row]')].map((row) =>
+          row.getAttribute('data-sidebar-row'),
+        ),
       ),
-    )
+    ])
     const index = order.indexOf(BOARD_SESSION_ID)
     assert.ok(index >= 0 && index < order.length - 1, `current session sits inside ${order}`)
     const historyBefore = await page.evaluate(() => history.length)
     await prompt.click()
     await page.keyboard.press('Alt+ArrowDown')
     await page.waitForFunction((id) => location.hash === `#/board/${id}`, order[index + 1])
-    await page.locator(`[data-sidebar-row="${order[index + 1]}"][aria-current="page"]`).waitFor()
+    await page
+      .locator(`[data-sidebar-row="${order[index + 1]}"][aria-current="page"]`)
+      .first()
+      .waitFor()
     await page.keyboard.press('Alt+ArrowUp')
     await page.waitForFunction((id) => location.hash === `#/board/${id}`, BOARD_SESSION_ID)
     await page.locator('.focus-composer textarea').first().waitFor()
@@ -1021,7 +1032,7 @@ try {
     // 5c. 从会话进设置：“← 返回”回到原会话、焦点回到原会话行；底部状态行打开全部代理（清掉状态筛选）。
     await page.goto(`${base}/#/board/${BOARD_SESSION_ID}`)
     await prompt.waitFor()
-    await sidebar.locator(`[data-sidebar-row="${BOARD_SESSION_ID}"]`).waitFor()
+    await sidebar.locator(`[data-sidebar-row="${BOARD_SESSION_ID}"]`).first().waitFor()
     await prompt.click()
     await page.keyboard.press(`${mod}+Comma`)
     await settings.locator('[data-settings-sidebar]').waitFor()

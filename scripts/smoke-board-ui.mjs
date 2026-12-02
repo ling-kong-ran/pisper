@@ -1053,7 +1053,9 @@ try {
       // 侧栏（全部代理页的侧栏是筛选，换到功能页看会话分组）：等你回答，快捷处理只有“打开”。
       // 前面的 ⌘B 会把收起写进 Runtime 偏好；新上下文有时先读到那次收起。窄轨上没有会话行，先展开。
       await page.goto(base + '/#/more')
-      const sidebarRow = page.locator(`[data-sidebar-row="${QUESTION_SESSION_ID}"]`)
+      const sidebarRow = page.locator(
+        `[data-sidebar-group="attention"] [data-sidebar-row="${QUESTION_SESSION_ID}"]`,
+      )
       const expandSidebar = page.getByRole('button', { name: '展开侧栏' })
       await Promise.race([sidebarRow.waitFor(), expandSidebar.waitFor()])
       if (await expandSidebar.isVisible()) {
@@ -1468,12 +1470,13 @@ try {
     await realCard.click({ position: { x: 60, y: 14 } })
     await page.waitForFunction((id) => location.hash === `#/board/${id}`, BOARD_SESSION_ID)
     const sidebar = page.locator('[data-shell-sidebar]')
-    const sidebarRow = (id) => sidebar.locator(`[data-sidebar-row="${id}"]`)
-    const sidebarItem = (id) => sidebar.locator(`[data-sidebar-item="${id}"]`)
+    const sidebarRow = (id) => sidebar.locator(`[data-sidebar-row="${id}"]`).first()
+    const sidebarItem = (id) => sidebar.locator(`[data-sidebar-item="${id}"]`).first()
     await page.locator('[data-run-bar="running"]').waitFor({ timeout: 30_000 })
     // 会话页没有泳道条；当前会话在侧栏里是带 aria-current 的行（运行中分组，带实时计时）。
     await sidebar
       .locator(`[data-sidebar-row="${BOARD_SESSION_ID}"][aria-current="page"]`)
+      .first()
       .waitFor({ timeout: 30_000 })
     assert.equal(await page.locator('[data-lane-strip], [data-agent-panel]').count(), 0)
     // 转录来自真实 Runtime：从看板卡片打开也要读到这条会话自己的历史。
@@ -1674,7 +1677,10 @@ try {
     await page.keyboard.press('Alt+ArrowDown')
     await page.keyboard.press('Alt+ArrowUp')
     await page.waitForFunction((id) => location.hash === `#/board/${id}`, BOARD_SESSION_ID)
-    await sidebar.locator(`[data-sidebar-row="${BOARD_SESSION_ID}"][aria-current="page"]`).waitFor()
+    await sidebar
+      .locator(`[data-sidebar-row="${BOARD_SESSION_ID}"][aria-current="page"]`)
+      .first()
+      .waitFor()
     assert.equal(
       await page.evaluate(() => location.hash),
       `#/board/${BOARD_SESSION_ID}`,
@@ -1975,7 +1981,10 @@ try {
     const openRunningSession = async () => {
       await openSession(page)
       await page.locator('[data-run-bar="running"]').waitFor({ timeout: 30_000 })
-      await page.locator('[data-shell-sidebar] [data-sidebar-row][aria-current="page"]').waitFor()
+      await page
+        .locator('[data-shell-sidebar] [data-sidebar-row][aria-current="page"]')
+        .first()
+        .waitFor()
     }
     await openRunningSession()
     assert.equal(
