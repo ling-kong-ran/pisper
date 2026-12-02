@@ -315,6 +315,11 @@ jobs:
     needs: [prepare, embedded-runtime]
     runs-on: [self-hosted, pisper-macos]
     timeout-minutes: 240
+    env:
+      # 同时作用于 SwiftPM 发起的 Git 子进程，避免构建机到 GitHub 的 HTTP/2 帧错误。
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: http.version
+      GIT_CONFIG_VALUE_0: HTTP/1.1
     steps:
       - uses: actions/checkout@v5
         with:
@@ -329,7 +334,7 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
       - name: Materialize fixed iOS Node smoke source
-        run: bash scripts/build-mobile-node-ios.sh --materialize-only
+        run: bash scripts/retry-ios-dependency-fetch.sh bash scripts/build-mobile-node-ios.sh --materialize-only
       - name: Install cosign
         id: cosign
         # 这个 Action 只从 github.com 的 releases/download 下载，入口回 504 时整步失败：失败时由下一步备用安装。
@@ -410,7 +415,7 @@ jobs:
       - name: Build unsigned iOS app
         run: |
           VERSION_CONFIG='{"version":"${{ inputs.version }}"}'
-          npx tauri ios build --ci --no-sign \
+          bash scripts/retry-ios-dependency-fetch.sh npx tauri ios build --ci --no-sign \
             --config src-tauri/tauri.mobile-ios.conf.json \
             --config "$VERSION_CONFIG"
       - name: Package iOS artifacts
