@@ -1,9 +1,9 @@
 {
   "name": "pisper-desktop",
-  "version": "0.6.45",
+  "version": "0.6.46",
   "private": true,
   "bundled": {
-    "tui": "0.6.25",
-    "runtime": "0.6.43"
+    "tui": "0.6.26",
+    "runtime": "0.6.44"
   }
 }
