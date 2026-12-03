@@ -1634,10 +1634,21 @@ try {
       `${width}px sidebar shell must not overflow the window`,
     )
     for (const tab of ['board', 'more', 'settings']) {
-      const bounds = await shellTab(tab).boundingBox()
-      assert.ok(
-        bounds && bounds.height >= 28 && bounds.x >= 0 && bounds.x + bounds.width <= width,
-        `${tab} entry stays reachable at ${width}px: ${JSON.stringify(bounds)}`,
+      // 改宽度时 React 会切换侧栏布局；容器先可见，里面的入口可能要到下一帧才有尺寸。
+      await page.waitForFunction(
+        ({ entry, width }) => {
+          const bounds = document
+            .querySelector(`[data-shell-sidebar] [data-sidebar-entry="${entry}"]`)
+            ?.getBoundingClientRect()
+          return (
+            window.innerWidth === width &&
+            bounds &&
+            bounds.height >= 28 &&
+            bounds.x >= 0 &&
+            bounds.right <= width
+          )
+        },
+        { entry: SIDEBAR_ENTRIES[tab], width },
       )
     }
   }
