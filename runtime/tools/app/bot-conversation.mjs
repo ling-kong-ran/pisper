@@ -17,6 +17,7 @@ import {
   BOT_RECALL,
   BOT_REMEMBER,
   BOT_SCHEDULE,
+  BOT_SETTINGS,
 } from '../../prompts/tools/bot-conversation.mjs'
 
 export { BOT_CONVERSATION_TOOL_NAMES } from './bot-conversation-tool-names.mjs'
@@ -82,6 +83,23 @@ export function createBotConversationTools({ runtime }) {
         questions: Type.Array(ASK_USER_QUESTION_SCHEMA, { minItems: 1, maxItems: 4 }),
       }),
       execute: call('ask'),
+    }),
+    defineTool({
+      name: 'bot_settings',
+      label: 'Manage my bot settings',
+      description: BOT_SETTINGS.description,
+      promptSnippet: BOT_SETTINGS.snippet,
+      parameters: Type.Object(
+        {
+          action: Type.String({ enum: ['get', 'update'] }),
+          checksEnabled: Type.Optional(Type.Boolean()),
+          everyHours: Type.Optional(Type.Integer({ enum: [1, 3, 6, 12, 24] })),
+          briefEnabled: Type.Optional(Type.Boolean()),
+          briefAt: Type.Optional(Type.String({ pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' })),
+        },
+        { additionalProperties: false },
+      ),
+      execute: call('settings'),
     }),
     defineTool({
       name: 'bot_schedule',

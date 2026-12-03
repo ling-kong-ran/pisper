@@ -5,6 +5,7 @@ export const BOT_CONVERSATION_TOOL_NAMES = Object.freeze([
   'bot_job_stop',
   'bot_ask',
   'bot_schedule',
+  'bot_settings',
   'bot_remember',
   'bot_forget',
   'bot_recall',

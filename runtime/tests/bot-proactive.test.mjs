@@ -1,3 +1,6 @@
+import { BotService } from '../services/bots/bot-service.mjs'
+import { createBotConversationTools } from '../tools/app/bot-conversation.mjs'
+import { searchOptionalTools } from '../tools/app/tool-discovery.mjs'
 // Bot 主动（C6，默认关）：空闲时只读巡看、每日简报。巡看子 agent 只有读文件、搜索、列目录的工具，
 // 写操作根本不在它手上；巡看结果与简报那一轮不开活（只能记、忘）；关掉后不再巡看，正在跑的巡看也停下。
 import assert from 'node:assert/strict'
@@ -258,4 +261,80 @@ test('the completion prompt for ordinary jobs is unchanged', () => {
   const runtime = Object.create(AgentRuntimeFacade.prototype)
   assert.equal(runtime.botCompletionPromptFor({ id: 'x' }), null)
   assert.match(agentCompletionPrompt({ id: 'x', taskName: 't', status: 'completed' }), /completed/)
+})
+
+test('the bot finds and operates its own inspection settings without changing its brief or reminders', async () => {
+  await withDir(async (dataDir) => {
+    const runtime = await proactiveRuntime(dataDir)
+    const registry = () =>
+      new BotService({ path: join(dataDir, 'bots.json'), validateDirectory: async (cwd) => cwd })
+    runtime.bots = registry()
+    const original = await runtime.bots.create({
+      ...BOT,
+      workspace: { cwd: dataDir },
+      proactive: { ...BOT.proactive, brief: true, briefAt: '21:00' },
+    })
+    await runtime.bots.setThread(original.id, 'conv')
+    runtime.botForSession = (id) => runtime.bots.forSession(id)
+    runtime.value.botTurnTrust = 'user'
+    const tools = createBotConversationTools({ runtime: runtime.botConversationRuntime('conv') })
+    const settings = tools.find((tool) => tool.name === 'bot_settings')
+    for (const query of [
+      '关掉定时巡检',
+      'Pisper bot settings update proactive scheduled inspection disable',
+    ]) {
+      assert.equal(searchOptionalTools(tools, query)[0]?.name, 'bot_settings')
+    }
+    const call = (input) => settings.execute('test', input)
+    assert.equal((await call({ action: 'get' })).details.settings.checksEnabled, true)
+    for (const input of [
+      { action: 'update' },
+      { action: 'update', checksEnabled: 'false' },
+      { action: 'update', everyHours: 9 },
+      { action: 'update', briefAt: '25:00' },
+      { action: 'update', executionMode: 'full-access' },
+      { action: 'update', id: 'another', checksEnabled: false },
+    ]) {
+      await assert.rejects(call(input), { code: 'invalid' })
+    }
+    for (const trust of ['agent', 'external', undefined]) {
+      runtime.value.botTurnTrust = trust
+      await assert.rejects(call({ action: 'update', checksEnabled: false }), /direct request/)
+    }
+    runtime.value.botTurnTrust = 'user'
+    runtime.value.unattendedRun = true
+    await assert.rejects(call({ action: 'update', checksEnabled: false }), /direct request/)
+    runtime.value.unattendedRun = false
+    const now = new Date(2026, 5, 2, 9, 0).getTime()
+    await runtime.botProactiveTick(now)
+    assert.equal(runtime.spawned.length, 1)
+    const result = await call({ action: 'update', checksEnabled: false })
+    assert.equal(JSON.parse(result.content[0].text).checksEnabled, false)
+    assert.equal(result.details.settings.briefEnabled, true)
+    assert.deepEqual(runtime.calls, [['interrupt', 'conv', runtime.agents[0].id]])
+    runtime.agents[0].status = 'completed'
+    assert.deepEqual(await runtime.botProactiveTick(now + 7 * HOUR), [])
+    const reopened = registry()
+    await reopened.init()
+    assert.deepEqual(reopened.get(original.id).proactive, { ...original.proactive, enabled: false })
+  })
+})
+
+test('disabling a check while its worker is starting interrupts that worker', async () => {
+  await withDir(async (dataDir) => {
+    const runtime = await proactiveRuntime(dataDir)
+    let current = BOT
+    runtime.bots.get = () => current
+    runtime.bots.update = async (_id, { proactive }) => {
+      current = { ...current, proactive: { ...current.proactive, ...proactive } }
+      return current
+    }
+    const spawn = runtime.value.multiAgentRuntime.spawn
+    runtime.value.multiAgentRuntime.spawn = async (input) => {
+      await runtime.updateBot(BOT.id, { proactive: { enabled: false } })
+      return spawn(input)
+    }
+    assert.deepEqual(await runtime.botProactiveTick(), [])
+    assert.deepEqual(runtime.calls, [['interrupt', 'conv', runtime.agents[0].id]])
+  })
 })

@@ -224,6 +224,45 @@ export const DEFAULT_BOT_PARALLEL_AGENTS = 3
 export const MAX_BOT_PARALLEL_AGENTS = 6
 export const BOT_PROACTIVE_HOURS = Object.freeze([1, 3, 6, 12, 24])
 
+// 管理工具只接收自己的巡看与简报设置；拒绝未知字段，不能用 Bot 编辑器的宽松默认值代替输入校验。
+export function botSettingsPatch(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('bot', 'settings')
+  const { action, ...settings } = input
+  const fields = Object.keys(settings)
+  if (action === 'get' && !fields.length) return null
+  if (action !== 'update' || !fields.length) throw invalid('bot', 'settings action or fields')
+  const patch = {}
+  for (const [key, value] of Object.entries(settings)) {
+    if (key === 'checksEnabled' && typeof value === 'boolean') patch.enabled = value
+    else if (key === 'briefEnabled' && typeof value === 'boolean') patch.brief = value
+    else if (key === 'everyHours' && BOT_PROACTIVE_HOURS.includes(value)) patch.everyHours = value
+    else if (
+      key === 'briefAt' &&
+      typeof value === 'string' &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
+    )
+      patch.briefAt = value
+    else throw invalid('bot', 'unknown or invalid self-management setting')
+  }
+  return { proactive: patch }
+}
+
+export function botSettingsSummary(bot) {
+  const { enabled: checksEnabled, everyHours, brief: briefEnabled, briefAt } = bot.proactive
+  return {
+    name: bot.name,
+    enabled: bot.enabled,
+    runMode: bot.runMode,
+    executionMode: bot.executionMode,
+    model: bot.model,
+    maxParallelAgents: bot.maxParallelAgents,
+    checksEnabled,
+    everyHours,
+    briefEnabled,
+    briefAt,
+  }
+}
+
 // 同时跑几个子 agent：1–6，默认 3（多的排队）。
 function normalizeParallel(value) {
   const count = Number(value)

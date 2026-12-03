@@ -26,6 +26,12 @@ export const BOT_ASK = Object.freeze({
     'Ask the user 1–4 multiple-choice questions as a card. Use it only when the user must choose and you cannot reasonably decide yourself; never to confirm a plan you can carry out. It does not wait: end your turn after asking; the answers arrive as the next message.',
 })
 
+export const BOT_SETTINGS = Object.freeze({
+  description:
+    'Read this bot’s current configuration with action=get. With action=update, change only the supplied built-in proactive inspection or daily brief settings. To turn off periodic inspections set checksEnabled=false; daily briefs and explicitly scheduled reminders are independent. Times use the runtime’s local clock. Returns the saved settings.',
+  snippet: 'Read your own settings or change your built-in periodic checks and daily brief.',
+})
+
 export const BOT_SCHEDULE = Object.freeze({
   description:
     'Schedule a message to yourself, for anything that should happen later or repeatedly ("in an hour, check CI"; "every Friday, follow skill X"). At that time the message arrives in this conversation and you act on it. Never start a job that just waits. Also lists and removes your own schedules.',

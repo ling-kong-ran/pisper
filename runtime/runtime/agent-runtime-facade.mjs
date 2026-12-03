@@ -37,6 +37,7 @@ import {
 import { botTurnTrigger, requestBotText } from './bot-decisions.mjs'
 import { botConversationApprovalRefusal } from './tool-activation.mjs'
 import { normalizeQuestions } from '../services/session-question-service.mjs'
+import { botSettingsPatch, botSettingsSummary } from '../services/bots/bot-model.mjs'
 import { botAnswerText, botScheduleInput } from '../services/bots/bot-schedule-input.mjs'
 import { botSourceTrust, stricterBotTrust } from '../services/bots/bot-memory-service.mjs'
 import { botSkillsContext } from '../services/bots/bot-skill-service.mjs'
@@ -1371,9 +1372,11 @@ export class AgentRuntimeFacade {
     const bot = await this.bots.update(id, input)
     if (!bot) return bot
     // 群里的席位会话用同一套设定，只是起始目录取群的目录（本机的 Bot）。还没开过长期对话的 Bot 也要同步。
-    await this.syncBotSeats?.(bot)
+    // 巡看和简报由调度器直接读取，不必给正在回答的会话重新设置模型、目录和权限。
+    const onlyProactive = Object.keys(input || {}).length === 1 && Object.hasOwn(input, 'proactive')
+    if (!onlyProactive) await this.syncBotSeats?.(bot)
     if (!bot.threadSessionId) return bot
-    await this.applyBotSettings(bot, bot.threadSessionId)
+    if (!onlyProactive) await this.applyBotSettings(bot, bot.threadSessionId)
     // 会话标题就是 Bot 的名字：改名时跟着改，侧栏、看板与会话页头一致。
     if (before && before.name !== bot.name) {
       ;(this.pendingThreadNames ??= new Map()).set(bot.threadSessionId, bot.name)
@@ -1687,6 +1690,23 @@ export class AgentRuntimeFacade {
       return this.executeBotDecision(sessionId, value, bot, decision, trigger)
     }
     return {
+      settings: async (input) => {
+        const { value, bot, quiet, trigger } = context()
+        const patch = botSettingsPatch(input)
+        if (
+          patch &&
+          (value.botTurnTrust !== 'user' ||
+            quiet ||
+            value.unattendedRun ||
+            trigger.completedAgents.length ||
+            trigger.message)
+        )
+          throw new Error('Only a direct request from the user can change bot settings.')
+        const saved = patch ? await this.updateBot(bot.id, patch) : bot
+        if (!saved) throw pisperError('not_found', 'bot')
+        const settings = botSettingsSummary(saved)
+        return { type: 'settings', settings, text: JSON.stringify(settings) }
+      },
       startJob: async ({ title, task, model, tier }) => {
         const result = await act({ type: 'spawn', title, task, model, tier }, { work: true })
         return {
@@ -2000,6 +2020,7 @@ export class AgentRuntimeFacade {
       try {
         if (due.brief) {
           await this.botProactive.write(bot.id, { lastBriefDay: due.day })
+          if (!this.bots.get(bot.id)?.proactive?.brief) continue
           await this.sendBotBrief(bot, now)
           started.push({ bot: bot.id, kind: 'brief' })
         } else if (due.check) {
@@ -2022,6 +2043,7 @@ export class AgentRuntimeFacade {
     const value = await this.getOrCreateSession(bot.threadSessionId)
     if (!value?.conversationOnly || !value.multiAgentRuntime) return null
     const instructions = await this.botAgentInstructions(bot)
+    if (!this.bots.get(bot.id)?.proactive?.enabled) return null
     const agent = await value.multiAgentRuntime.spawn({
       // 不写标题：界面按任务 id 显示本地化的“只读巡看”。
       taskName: BOT_PROACTIVE_TASK_NAME,
@@ -2034,6 +2056,11 @@ export class AgentRuntimeFacade {
     })
     this.botProactiveAgents ||= new Set()
     this.botProactiveAgents.add(agent.id)
+    // 从派发到拿到 agent ID 之间也可能刚好关掉巡看，此时设置更新还看不到这个 ID。
+    if (!this.bots.get(bot.id)?.proactive?.enabled) {
+      this.multiAgents.interrupt(bot.threadSessionId, agent.id, 'Proactive checks were turned off.')
+      return null
+    }
     return agent
   }
 
