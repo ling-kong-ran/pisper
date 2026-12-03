@@ -157,6 +157,8 @@ npm run release:local -- plan patch   # Actions 额度用尽时本机发布，�
 
 ## 发布与协作
 
+- 常规发布使用 GitHub 官方托管 Runner，走 `release-*` 标签入口。托管额度不足时才改用 `self-release-*`。手动补发移动 App 时遵循同一规则，只有额度不足才勾选 `self_hosted`。
+
 - 发布只包含实质性行为、产物、安全或兼容性变更；纯文档、格式化和版本记账不单独创建版本。
 - 发布以 `scripts/release.mjs`、`scripts/release-policy.mjs` 和 GitHub Actions 为准；不得绕过脚本手改版本、建标签或重复发布。
 - 触发标签 `release-<patch|minor|major|X.Y.Z>` 只是入口：`.github/workflows/release-tag.yml` 在 CI 里执行同一个 `npm run release`，用后即删；它必须指向 release 分支最新提交。版本标签（`v*`、`tui-v*`、`runtime-v*`、`app-v*`、`npm-v*`）只由发布 workflow 或本机发布脚本 `scripts/release-local.mjs` 在产物验证后创建，不得手动推送。

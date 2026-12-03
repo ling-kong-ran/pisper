@@ -13,6 +13,10 @@ on:
         description: 'Exact release branch commit to build'
         required: true
         type: string
+      self_hosted:
+        description: 'Use self-hosted runners when GitHub-hosted minutes are exhausted'
+        type: boolean
+        default: false
   # 推 self-release-* 标签时，release-self-hosted-tag.yml 在桌面版等组件发布完后调用。
   workflow_call:
     inputs:
@@ -22,6 +26,9 @@ on:
       source_sha:
         required: true
         type: string
+      self_hosted:
+        type: boolean
+        default: false
 
 permissions:
   actions: write
@@ -43,7 +50,7 @@ env:
 jobs:
   prepare:
     name: Prepare staged app release
-    runs-on: [self-hosted, pisper-linux]
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "pisper-linux"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -70,7 +77,7 @@ jobs:
 
   embedded-runtime:
     name: Build shared embedded Runtime
-    runs-on: [self-hosted, pisper-linux]
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "pisper-linux"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -122,7 +129,7 @@ jobs:
   android:
     name: Build signed Android APK
     needs: [prepare, embedded-runtime]
-    runs-on: [self-hosted, pisper-linux]
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "pisper-linux"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -313,7 +320,7 @@ jobs:
   ios:
     name: Build iOS app (unsigned)
     needs: [prepare, embedded-runtime]
-    runs-on: [self-hosted, pisper-macos]
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "pisper-macos"]') || 'macos-26' }}
     timeout-minutes: 240
     env:
       # 同时作用于 SwiftPM 发起的 Git 子进程，避免构建机到 GitHub 的 HTTP/2 帧错误。
@@ -471,7 +478,7 @@ jobs:
     name: Publish $RELEASE_TAG
     needs: [prepare, embedded-runtime, android, ios]
     if: ${{ always() && needs.prepare.result == 'success' && needs['embedded-runtime'].result == 'success' && needs.android.result == 'success' && needs.ios.result == 'success' }}
-    runs-on: [self-hosted, pisper-linux]
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "pisper-linux"]') || 'ubuntu-latest' }}
     # 构建可以并行，提交版本号并打标签这一步逐个执行：各通道都向 release 推版本提交，
     # 排到时先取最新 release 再重放本通道的提交。GitHub 并发组只留一个在跑、一个在等，
     # 第三个到来会取消在等的那个；按 release.mjs 的编排（TUI/Runtime 约 10 分钟、App 约 30 分钟、

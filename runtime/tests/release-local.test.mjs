@@ -496,6 +496,7 @@ test('a self-release tag runs plan, three platform builds, publish and the app o
       {
         version: '${{ needs.plan.outputs.app_version }}',
         source_sha: '${{ needs.plan.outputs.source }}',
+        self_hosted: true,
       },
     ],
   })
@@ -510,7 +511,11 @@ test('a self-release tag runs plan, three platform builds, publish and the app o
 
   const app = parseYaml(await readFile('.github/workflows/release-app.yml', 'utf8'))
   assert.deepEqual(Object.keys(app.on), ['workflow_dispatch', 'workflow_call'])
-  assert.deepEqual(Object.keys(app.on.workflow_call.inputs), ['version', 'source_sha'])
+  for (const trigger of Object.values(app.on)) {
+    assert.deepEqual(Object.keys(trigger.inputs), ['version', 'source_sha', 'self_hosted'])
+    assert.equal(trigger.inputs.self_hosted.type, 'boolean')
+    assert.equal(trigger.inputs.self_hosted.default, false)
+  }
 })
 
 test('plan can skip npm and hand its result to the tag workflow', async () => {

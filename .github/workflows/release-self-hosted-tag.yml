@@ -151,4 +151,5 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.app_version }}
       source_sha: ${{ needs.plan.outputs.source }}
+      self_hosted: true
     secrets: inherit

@@ -27,22 +27,25 @@ test('统一 release 命令自动检测，App 通道与组件发布同批并行�
   assert.match(release, /filter\(\(\{ component \}\) => component !== 'desktop'\)/)
 })
 
-test('App Release 全部 job 只使用指定的 Linux 与 macOS 自托管 Runner', async () => {
+test('App Release 默认使用官方 Runner，备用入口选择指定的自托管机器', async () => {
   const workflow = await readFile('.github/workflows/release-app.yml', 'utf8')
   const document = loadYaml(workflow)
   const expectedRunners = {
-    prepare: ['self-hosted', 'pisper-linux'],
-    'embedded-runtime': ['self-hosted', 'pisper-linux'],
-    android: ['self-hosted', 'pisper-linux'],
-    ios: ['self-hosted', 'pisper-macos'],
-    publish: ['self-hosted', 'pisper-linux'],
+    prepare: ['ubuntu-latest', 'pisper-linux'],
+    'embedded-runtime': ['ubuntu-latest', 'pisper-linux'],
+    android: ['ubuntu-latest', 'pisper-linux'],
+    ios: ['macos-26', 'pisper-macos'],
+    publish: ['ubuntu-latest', 'pisper-linux'],
   }
 
   assert.deepEqual(Object.keys(document.jobs), Object.keys(expectedRunners))
-  for (const [job, labels] of Object.entries(expectedRunners)) {
-    assert.deepEqual(document.jobs[job]['runs-on'], labels, `${job} 必须只使用指定自托管标签`)
+  for (const [job, [hosted, local]] of Object.entries(expectedRunners)) {
+    assert.equal(
+      document.jobs[job]['runs-on'],
+      `\${{ inputs.self_hosted && fromJSON('["self-hosted", "${local}"]') || '${hosted}' }}`,
+      job,
+    )
   }
-  assert.doesNotMatch(workflow, /\b(?:ubuntu-latest|windows-latest|macos-[\w.-]+)\b/)
   assert.equal(
     document.env.GIT_CONFIG_GLOBAL,
     '${{ github.workspace }}/../pisper-app-release-gitconfig-${{ github.run_id }}',
