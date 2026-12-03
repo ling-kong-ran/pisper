@@ -42,6 +42,7 @@ export type ShellSidebarProps = {
   onOpenSettings: () => void
   // 分组区内容（展开时）与窄轨计数（收起时）。
   content: ReactNode
+  historyLink: ReactNode
   railCounts: ReactNode
   // 有可用更新时的图标键（沿用 SidebarUpdateStatus），展开与窄轨都显示在设置旁。
   update?: ReactNode
@@ -188,6 +189,7 @@ function SidebarExpanded({
   onOpenFeatures,
   onOpenSettings,
   content,
+  historyLink,
   update,
   peek = false,
 }: ShellSidebarProps & { peek?: boolean }) {
@@ -284,6 +286,7 @@ function SidebarExpanded({
       >
         {content}
       </div>
+      <div className="flex-none px-2">{historyLink}</div>
       <div className="flex flex-none items-center gap-1 p-2">
         <div className="min-w-0 flex-1">{entry('settings', Settings, onOpenSettings)}</div>
         {update}

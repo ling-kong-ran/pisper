@@ -29,10 +29,24 @@ export function parseSessionOrganization(value: unknown): SessionOrganizationUpd
     typeof archived !== 'boolean' ||
     typeof unread !== 'boolean' ||
     typeof needsAttention !== 'boolean' ||
-    (attentionReason !== null && attentionReason !== 'approval' && attentionReason !== 'failure')
+    (attentionReason !== null &&
+      attentionReason !== 'approval' &&
+      attentionReason !== 'question' &&
+      attentionReason !== 'failure')
   )
     throw new SessionOrganizationProtocolError()
   return { id, pinned, archived, unread, needsAttention, attentionReason }
+}
+
+export function renameCatalogSession(id: string, name: string) {
+  return apiJson<{ name: string }>(`/api/sessions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ name }),
+  })
+}
+
+export function deleteCatalogSession(id: string) {
+  return apiJson(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 export async function updateSessionOrganization(

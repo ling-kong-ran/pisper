@@ -185,6 +185,9 @@ const SidebarRailCounts = lazy(() =>
 const SidebarCommands = lazy(() =>
   loadSidebarSessions().then((module) => ({ default: module.SidebarCommands })),
 )
+const SidebarHistoryLink = lazy(() =>
+  loadSidebarSessions().then((module) => ({ default: module.SidebarHistoryLink })),
+)
 // 全部代理页的侧栏筛选与设置页底部的状态行：同一个看板块。
 const SidebarFleetLine = lazy(() =>
   loadSidebarSessions().then((module) => ({ default: module.SidebarFleetLine })),
@@ -1003,6 +1006,15 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
       </div>
     )
 
+  const openHistory = (query = '') => {
+    if (phoneShell) useSidebarStore.getState().setDrawerOpen(false)
+    navigate('chatHistory', { state: { historyQuery: query } })
+  }
+  const historyLink = (
+    <Suspense fallback={null}>
+      <SidebarHistoryLink onOpenHistory={openHistory} />
+    </Suspense>
+  )
   const configSearch = (placement?: 'sidebar') => (
     <Suspense fallback={null}>
       <ConfigSearchBox
@@ -1087,6 +1099,7 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
             {!phoneShell && (
               <ShellSidebar
                 active={sidebarActive}
+                historyLink={historyLink}
                 onNewTask={() => startNewTask()}
                 onSearch={() => setPaletteOpen(true)}
                 onOpenBoard={() => selectShellTab('board')}
@@ -1100,9 +1113,10 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
                       currentId={sessionIdFromPath(location.pathname)}
                       notify={notify}
                       requestText={appDialog.prompt}
+                      onSearchHistory={openHistory}
                       onOpenSession={openSidebarSession}
                       onOpenBoard={() => selectShellTab('board')}
-                      onOpenHistory={() => navigate('chatHistory')}
+                      onNewTask={startNewTask}
                       onArchived={sidebarArchived}
                     />
                   </Suspense>
@@ -1127,6 +1141,7 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
                         version={appUpdate.info?.version}
                         footer={
                           <Suspense fallback={null}>
+                            {historyLink}
                             <SidebarFleetLine onOpenBoard={() => selectShellTab('board')} />
                           </Suspense>
                         }
@@ -1244,6 +1259,7 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
             <Suspense fallback={null}>
               <PhoneDrawer
                 active={sidebarActive}
+                historyLink={historyLink}
                 onSearch={() => setPaletteOpen(true)}
                 onNewTask={() => startNewTask()}
                 onOpenBoard={() => selectShellTab('board')}
@@ -1257,9 +1273,13 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
                       currentId={sessionIdFromPath(location.pathname)}
                       notify={notify}
                       requestText={appDialog.prompt}
+                      onSearchHistory={openHistory}
                       onOpenSession={openSidebarSession}
                       onOpenBoard={() => selectShellTab('board')}
-                      onOpenHistory={() => navigate('chatHistory')}
+                      onNewTask={() => {
+                        useSidebarStore.getState().setDrawerOpen(false)
+                        startNewTask()
+                      }}
                       onArchived={sidebarArchived}
                     />
                   </Suspense>

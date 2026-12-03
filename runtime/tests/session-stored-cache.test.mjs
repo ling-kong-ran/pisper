@@ -336,3 +336,129 @@ test('a session created while the folder is being rescanned stays listed after i
   const ids = (await runtime.listSessions()).map((session) => session.id)
   assert.ok(ids.includes(created.id), 'the new session must not drop out of the catalog')
 })
+
+test('multi-turn snapshots retain the automatic title, text blocks and finish time after idle eviction', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-turn-snapshot-'))
+  const runtime = freshRuntime(directory)
+  t.after(async () => {
+    await runtime.dispose()
+    await rm(directory, { recursive: true, force: true })
+  })
+  await runtime.listStoredSessions()
+  const created = await runtime.createSession('', directory)
+  const { id } = created
+  const pending = runtime.pendingSessions.get(id)
+  runtime.pendingSessions.delete(id)
+  const session = {
+    sessionId: id,
+    sessionManager: pending.manager,
+    sessionFile: pending.manager.getSessionFile(),
+    messages: [],
+    model: { provider: 'openai', id: 'fixture' },
+    agent: { state: { systemPrompt: '' } },
+    getActiveToolNames: () => [],
+    setActiveToolsByName() {},
+    setSessionName: (name) => pending.manager.appendSessionInfo(name),
+    subscribe: () => () => {},
+    async prompt() {
+      this.messages.push(
+        {
+          role: 'user',
+          content: this.messages.length
+            ? '继续'
+            : [
+                { type: 'text', text: '检查' },
+                { type: 'image', data: 'fixture' },
+                { type: 'text', text: '目录' },
+              ],
+        },
+        { role: 'assistant', content: [{ type: 'text', text: '完成' }] },
+      )
+    },
+    dispose() {},
+  }
+  const value = { ...pending, session, baseToolNames: [] }
+  runtime.sessions.set(id, value)
+  runtime.memory.relevantContext = async () => ({ text: '' })
+  runtime.captureConversationMemory = async () => []
+  for (const message of ['检查目录', '继续']) {
+    await runtime.streamPrompt({ sessionId: id, message, send() {} })
+  }
+  const finishedAt = runtime.liveSessions.get(id).finishedAt
+  const snapshot = await runtime.findSessionInfo(id)
+  assert.equal(snapshot.name, '检查目录')
+  assert.equal(snapshot.messageCount, 4)
+  assert.equal(snapshot.firstMessage, '检查 目录')
+  assert.equal(snapshot.modified.toISOString(), finishedAt)
+  assert.equal(value.modified, finishedAt)
+
+  // 压缩后模型上下文只剩最后的回复；列表和回收快照仍应保留完整对话的摘要。
+  for (const message of session.messages) pending.manager.appendMessage(message)
+  pending.manager.appendCompaction('已压缩', pending.manager.getLeafId(), 100)
+  session.messages = pending.manager.buildSessionContext().messages
+  assert.equal(
+    session.messages.some((message) => message.role === 'user'),
+    false,
+  )
+  assert.equal((await runtime.listSessions())[0].messageCount, 4)
+
+  value.lastAccessedAt = Date.now() - 600_000
+  assert.equal(runtime.evictIdleSessionRuntimes(), 1)
+  const [listed] = await runtime.listSessions()
+  assert.equal(listed.id, id)
+  assert.equal(listed.name, '检查目录')
+  assert.equal(listed.messageCount, 4)
+  assert.equal(listed.firstMessage, '检查 目录')
+  assert.equal(listed.created, created.created)
+  assert.equal(listed.modified, finishedAt)
+})
+
+test('direct creation registers the runtime before disposal without a disk rescan', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-direct-session-'))
+  const runtime = new AgentRuntimeService({ cwd: directory, dataDir: directory })
+  t.after(async () => {
+    await runtime.dispose()
+    await rm(directory, { recursive: true, force: true })
+  })
+  runtime.modelMetadata.ensure = async () => {}
+  await runtime.init()
+  await runtime.listStoredSessions()
+  const value = await runtime.sessionLifecycle.getOrCreateSession(undefined, {
+    createIfMissing: true,
+  })
+  const id = value.session.sessionId
+  assert.ok((await runtime.listStoredSessions()).some((item) => item.id === id))
+  value.session.messages.push({ role: 'user', content: '最后一条现场消息' })
+  value.modified = '2025-06-01T10:00:00.000Z'
+  assert.equal(runtime.disposeSessionRuntime(id, value), true)
+  const listed = (await runtime.listSessions()).find((item) => item.id === id)
+  assert.equal(listed.firstMessage, '最后一条现场消息')
+  assert.equal(listed.messageCount, 1)
+  assert.equal(listed.modified, value.modified)
+})
+
+test('deletion wins over both a disk snapshot and an upsert during the same scan', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-delete-rescan-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const runtime = freshRuntime(directory)
+  const created = await runtime.createSession('待删除', directory)
+  const snapshot = [...(await runtime.listStoredSessions())]
+  assert.ok(snapshot.some((entry) => entry.id === created.id))
+  const deferred = Promise.withResolvers()
+  t.mock.method(SessionManager, 'listAll', () => deferred.promise)
+  const scan = runtime.listStoredSessions({ refresh: true })
+  try {
+    await runtime.renameSession(created.id, '扫描期间修改')
+    assert.equal(await runtime.deleteSession(created.id), true)
+  } finally {
+    deferred.resolve(snapshot)
+  }
+  assert.equal(
+    (await scan).some((entry) => entry.id === created.id),
+    false,
+  )
+  assert.equal(
+    (await runtime.listSessions()).some((entry) => entry.id === created.id),
+    false,
+  )
+})

@@ -12,7 +12,7 @@ import {
   ensureWorkflowMessages,
 } from './i18n'
 import type { AppRouteContext } from './route-context'
-import { componentPath, pagePath, sessionPath } from './routes'
+import { componentPath, pagePath, sessionPath, sessionShareHref } from './routes'
 
 // 从 Outlet 上下文取公共能力（壳层注入），各路由组件用它透传 props。
 function useAppRouteContext() {
@@ -25,14 +25,6 @@ export async function boardRoute() {
     ensureBoardMessages(),
   ])
 
-  // 复制会话链接：沿用当前地址的协议、主机与路由形式（哈希路由时链接也带 #）。
-  function sessionHref(id: string) {
-    const { origin, pathname, search, hash } = window.location
-    return hash.startsWith('#/')
-      ? `${origin}${pathname}${search}#${sessionPath(id)}`
-      : `${origin}${sessionPath(id)}`
-  }
-
   function BoardRoute() {
     const context = useAppRouteContext()
     const navigate = useNavigate()
@@ -42,7 +34,7 @@ export async function boardRoute() {
         onOpenSession={(id) => navigate(sessionPath(id))}
         onOpenHistory={() => context.navigate('chatHistory')}
         onConfigureModels={() => navigate('/config/models')}
-        sessionHref={sessionHref}
+        sessionHref={sessionShareHref}
         notify={context.notify}
         requestConfirm={context.requestConfirm}
         requestText={context.requestText}
@@ -119,8 +111,13 @@ export async function chatHistoryRoute() {
 
   function ChatHistoryRoute() {
     const context = useAppRouteContext()
+    const location = useLocation()
     return (
       <ChatHistoryPage
+        key={location.key}
+        initialQuery={
+          typeof location.state?.historyQuery === 'string' ? location.state.historyQuery : ''
+        }
         navigate={context.navigate}
         onBack={context.onBackToFeatures}
         onNewTask={context.startNewTask}

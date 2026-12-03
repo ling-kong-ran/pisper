@@ -297,6 +297,7 @@ export const agentSessionMethods = {
         }),
     )
     value.modified = new Date().toISOString()
+    this.sessionLifecycle.touchStoredSession(id, value.modified)
     // 只有插队请求的响应多带 interrupted，排队 / 本轮后的响应形状保持不变。
     const interrupt =
       behavior === 'interrupt' ? { interrupted: this.interruptForInput(id, inputId) } : {}
@@ -421,6 +422,7 @@ export const agentSessionMethods = {
       live.contextUsage = this.compactionAwareContextUsage(session, live.compaction)
       live.lastActivityAt = finishedAt
       value.modified = finishedAt
+      this.sessionLifecycle.touchStoredSession(session.sessionId, finishedAt)
       this.streamProjection.invalidate(session.sessionId, { allUsage: true })
       return { compaction: live.compaction, contextUsage: live.contextUsage }
     } catch (error) {

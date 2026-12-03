@@ -162,7 +162,9 @@ export async function prepareLaunchSession(
   }
   const sessionId = created.id
   try {
-    return { session: await configure(sessionId, created, request) }
+    const configured = await configure(sessionId, created, request)
+    mergeCreatedSession(configured)
+    return { session: configured }
   } catch (error) {
     await discardUnsentLaunchSession(sessionId)
     throw new BoardLaunchError('configure', error, sessionId)

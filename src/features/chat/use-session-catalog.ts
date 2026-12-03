@@ -119,13 +119,14 @@ export function useSessionCatalog({ notify }: SessionCatalogOptions) {
   // 结构共享在内容未变时保留旧引用，镜像据此跳过无谓的重渲染。
   const updateSessions = useCallback(
     (update: SessionsUpdate) => {
-      const current = sessionsRef.current
-      const next = typeof update === 'function' ? update(current) : update
-      if (next === current) return next
-      const stored = queryClient.setQueryData<SessionCatalogData>(SESSIONS_QUERY_KEY, (data) =>
-        data ? { ...data, sessions: next } : undefined,
-      )
-      const mirrored = stored?.sessions ?? next
+      if (update === sessionsRef.current) return update
+      const stored = queryClient.setQueryData<SessionCatalogData>(SESSIONS_QUERY_KEY, (data) => {
+        if (!data) return undefined
+        const next = typeof update === 'function' ? update(data.sessions) : update
+        return next === data.sessions ? data : { ...data, sessions: next }
+      })
+      const mirrored =
+        stored?.sessions ?? (typeof update === 'function' ? update(sessionsRef.current) : update)
       if (mirrored !== sessionsRef.current) {
         sessionsRef.current = mirrored
         setSessions(mirrored)
@@ -135,7 +136,7 @@ export function useSessionCatalog({ notify }: SessionCatalogOptions) {
     [queryClient],
   )
 
-  // 缓存 → 镜像：订阅同步触发，保证 sessionsRef 与缓存一致后再被函数式更新读取。
+  // 看板和侧栏写入共享目录时，也更新当前聊天页的镜像。
   const syncSessionsMirror = useCallback(() => {
     if (mirrorHoldsRef.current) return
     const cached = queryClient.getQueryData<SessionCatalogData>(SESSIONS_QUERY_KEY)?.sessions

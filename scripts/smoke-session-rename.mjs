@@ -352,17 +352,17 @@ try {
         (await runtime.listSessions()).find((item) => item.id === created.id)?.archived,
         true,
       )
-      await history.getByRole('button', { name: '已归档（1）' }).click()
+      await history.getByRole('radio', { name: '已归档（1）' }).click()
       await history.getByRole('button', { name: `打开会话 ${currentName}` }).waitFor()
       await page.reload()
-      await history.getByRole('button', { name: '已归档（1）' }).click()
+      await history.getByRole('radio', { name: '已归档（1）' }).click()
       await openActions()
       await page.getByRole('menuitem', { name: '恢复', exact: true }).click()
       assert.equal(
         (await runtime.listSessions()).find((item) => item.id === created.id)?.archived,
         false,
       )
-      await history.getByRole('button', { name: '未归档' }).click()
+      await history.getByRole('radio', { name: '未归档' }).click()
       await assertSynchronized(currentName)
       assert.deepEqual(organizationMutations, [
         { pinned: true },

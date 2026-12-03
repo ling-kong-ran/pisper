@@ -1,16 +1,10 @@
-// 历史会话页（功能 › 会话与资料）：搜索完整会话目录并分批展示，支持继续打开和管理。
-// 用功能页模板（规格 v2 第 10 节 A6 第 2 批）：“‹ 功能”· 标题 · 工具行（搜索、新任务、未归档 / 已归档、项目）·
-// 列表行（名称、首条消息、消息数与模型、右侧时间与 ⋯ 菜单）。没选项目时按项目分区，每个项目先列最近几条，
-// “查看全部”进入这个项目；选了项目时按置顶 / 今天 / 近 7 天 / 更早分区并分批加载。
-// 项目与全部代理页的项目下拉同一来源（useCatalogProjects），名称与顺序一致。
-// 会话目录只有一个权威所有者（['sessions','board'] 缓存，由看板同步每 3 秒刷新）：本页只读这份缓存，
-// 写操作把服务端确认的结果写回缓存，不再保留第二份本地列表，也不自带轮询。
+// 全部会话只订阅共享目录。筛选、分组和分页都在本地完成，浏览列表无需再次拉取目录。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Archive,
   ArchiveRestore,
-  ChevronRight,
+  Link,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -49,11 +43,13 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import type { ConfirmDialogOptions, PromptDialogOptions } from '@/hooks/useAppDialog'
-import { apiJson } from '@/lib/api'
+import { sessionShareHref } from '@/app/routes'
+import { SegmentedControl } from '@/components/ui/segmented-control'
+import { sessionWorkspaceKey } from './session-workspaces'
 import { relativeTime, workspaceName } from '@/lib/format'
 import { useShortcutLabel } from '@/lib/shortcuts'
 import { usePhoneShell } from '@/hooks/usePhoneShell'
-import { useCatalogProjects } from '@/features/board/useCatalogProjects'
+import { useCatalogProjectsFromQuery } from '@/features/board/useCatalogProjects'
 import {
   fetchStartupQuery,
   queryClient,
@@ -69,18 +65,28 @@ import {
 } from './events'
 import {
   HISTORY_BATCH_SIZE,
+  HISTORY_PROJECT_PREVIEW,
+  countHistoryProjects,
+  countHistoryScopes,
   selectHistoryProjects,
   selectHistorySessions,
   type HistoryGroupKey,
+  type HistoryLayout,
+  type HistoryScope,
+  type HistorySort,
   type HistoryView,
 } from './history-list'
 import { applySessionOrganizationUpdate, orderVisibleSessions } from './session-list'
 import {
+  deleteCatalogSession,
+  renameCatalogSession,
   SessionOrganizationProtocolError,
   updateSessionOrganization,
   type SessionOrganizationPatch,
 } from './session-organization-api'
 import { SessionChangeIndicator } from './SessionChangeIndicator'
+
+const EMPTY_SESSIONS: SessionSummary[] = []
 
 type SessionsData = { sessions?: SessionSummary[] }
 
@@ -92,6 +98,7 @@ function writeSessions(update: (sessions: SessionSummary[]) => SessionSummary[])
 }
 
 type ChatHistoryPageProps = {
+  initialQuery?: string
   navigate: (page: string) => void
   // 从“功能”进入时由应用壳提供，渲染标题上方的“‹ 功能”。
   onBack?: () => void
@@ -103,6 +110,7 @@ type ChatHistoryPageProps = {
 }
 
 export function ChatHistoryPage({
+  initialQuery = '',
   navigate,
   onBack,
   onNewTask,
@@ -114,18 +122,20 @@ export function ChatHistoryPage({
   const phone = usePhoneShell()
   const searchShortcut = useShortcutLabel('focusSearch')
   // 搜索词归页面自己（换页即清空，与原共享页头一致）；外壳的“/”按固定 id 聚焦这里的搜索框。
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialQuery)
+  const searching = Boolean(query.trim())
   const sessionsQuery = useQuery(startupQueryOptions<SessionsData>('sessions'))
-  const sessions = useMemo(
-    () => orderVisibleSessions(sessionsQuery.data?.sessions || []),
-    [sessionsQuery.data],
-  )
+  const sessions = sessionsQuery.data?.sessions ?? EMPTY_SESSIONS
   const [historyView, setHistoryView] = useState<HistoryView>('active')
-  const projects = useCatalogProjects()
+  const [layout, setLayout] = useState<HistoryLayout>('timeline')
+  const [scope, setScope] = useState<HistoryScope>('all')
+  const [sort, setSort] = useState<HistorySort>('activity')
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set())
+  const projects = useCatalogProjectsFromQuery(sessionsQuery)
   const [projectFilter, setProjectFilter] = useState('')
   // 选中的项目被删掉或改了目录后回到全部项目，不停在一个下拉里已经没有的值上。
   const project = projects.some((item) => item.key === projectFilter) ? projectFilter : ''
-  const filterKey = `${historyView}\0${query}\0${project}`
+  const filterKey = JSON.stringify([historyView, query, project, scope, sort, layout])
   const [pageLimit, setPageLimit] = useState({ filterKey, count: HISTORY_BATCH_SIZE })
   const completedBatchFocusRef = useRef(false)
   const completedBatchStatusRef = useRef<HTMLParagraphElement>(null)
@@ -183,25 +193,61 @@ export function ChatHistoryPage({
 
   // 搜索先覆盖完整目录，再限制挂载行数；切换搜索词立即回到首批结果。
   const visibleCount = pageLimit.filterKey === filterKey ? pageLimit.count : HISTORY_BATCH_SIZE
-  const visible = useMemo(
-    () => selectHistorySessions(sessions, query, visibleCount, historyView, { project }),
-    [historyView, project, query, sessions, visibleCount],
-  )
-  const byProject = useMemo(
-    () => (project ? null : selectHistoryProjects(sessions, query, historyView)),
-    [historyView, project, query, sessions],
-  )
-  const total = byProject ? byProject.total : visible.total
   const projectLabels = useMemo(
     () => new Map(projects.map((item) => [item.key, item.label])),
     [projects],
   )
-  const archivedCount = sessions.filter((session) => session.archived).length
-  const viewCounts: Record<HistoryView, number> = {
-    active: sessions.length - archivedCount,
-    archived: archivedCount,
+  const byProject = layout === 'project' && !project && !query.trim()
+  const list = useMemo(
+    () =>
+      byProject
+        ? null
+        : selectHistorySessions(sessions, query, visibleCount, historyView, {
+            project,
+            projectLabels,
+            scope,
+            sort,
+          }),
+    [byProject, sessions, query, visibleCount, historyView, project, projectLabels, scope, sort],
+  )
+  const grouped = useMemo(
+    () =>
+      byProject
+        ? selectHistoryProjects(sessions, query, historyView, HISTORY_PROJECT_PREVIEW, {
+            projectOrder: projects.map((item) => item.key),
+            projectLabels,
+            scope,
+            sort,
+            expandedProjects,
+          })
+        : null,
+    [
+      byProject,
+      sessions,
+      query,
+      historyView,
+      projects,
+      projectLabels,
+      scope,
+      sort,
+      expandedProjects,
+    ],
+  )
+  const total = list?.total ?? grouped?.total ?? 0
+  const scopeCounts = useMemo(() => countHistoryScopes(sessions, project), [sessions, project])
+  const projectCounts = useMemo(
+    () => countHistoryProjects(sessions, historyView, scope, query, projectLabels),
+    [sessions, historyView, scope, query, projectLabels],
+  )
+  const filtered = searching || Boolean(project) || scope !== 'all'
+  const scopeLabels: Record<HistoryScope, string> = {
+    all: t('board:sidebar.filter.all'),
+    attention: t('chat:chatHistoryPage.needsAttention'),
+    running: t('chat:chatHistoryPage.statusRunning'),
+    pinned: t('chat:chatHistoryPage.groupPinned'),
   }
   const groupLabels: Record<HistoryGroupKey, string> = {
+    all: t('chat:chatHistoryPage.groupSessions'),
     pinned: t('chat:chatHistoryPage.groupPinned'),
     today: t('chat:chatHistoryPage.groupToday'),
     week: t('chat:chatHistoryPage.groupWeek'),
@@ -212,7 +258,7 @@ export function ChatHistoryPage({
     if (!completedBatchFocusRef.current) return
     completedBatchFocusRef.current = false
     completedBatchStatusRef.current?.focus()
-  }, [visible.items.length, visible.total])
+  }, [list?.items.length, total])
 
   const openSession = (id: string) => {
     requestSessionSelection(id)
@@ -228,13 +274,7 @@ export function ChatHistoryPage({
     })
     if (name === null || name === session.name) return
     try {
-      const updated = await apiJson<{ name: string }>(
-        `/api/sessions/${encodeURIComponent(session.id)}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ name }),
-        },
-      )
+      const updated = await renameCatalogSession(session.id, name)
       writeSessions((current) =>
         current.map((item) => (item.id === session.id ? { ...item, name: updated.name } : item)),
       )
@@ -253,7 +293,19 @@ export function ChatHistoryPage({
     try {
       const updated = await updateSessionOrganization(session.id, patch)
       writeSessions((current) => applySessionOrganizationUpdate(current, updated))
-      notify(message)
+      if (patch.archived && !session.archived) {
+        notify(message, 'success', {
+          action: {
+            label: t('chat:chatHistoryPage.undo'),
+            onAction: () =>
+              void organizeSession(
+                session,
+                { archived: false },
+                t('chat:chatHistoryPage.restored'),
+              ),
+          },
+        })
+      } else notify(message)
     } catch (caught) {
       setError(
         caught instanceof SessionOrganizationProtocolError
@@ -275,11 +327,11 @@ export function ChatHistoryPage({
     })
     if (!approved) return
     try {
-      await apiJson(`/api/sessions/${encodeURIComponent(session.id)}`, { method: 'DELETE' })
+      await deleteCatalogSession(session.id)
       const remaining = sessions.filter((item) => item.id !== session.id)
       writeSessions((current) => current.filter((item) => item.id !== session.id))
       if (activeId === session.id) {
-        const nextId = remaining[0]?.id || ''
+        const nextId = orderVisibleSessions(remaining)[0]?.id || ''
         setActiveId(nextId)
         if (nextId) pageStateStorage.setItem(STORAGE_KEYS.activeSession, nextId)
         else pageStateStorage.removeItem(STORAGE_KEYS.activeSession)
@@ -295,7 +347,7 @@ export function ChatHistoryPage({
   // 状态只反映目录里已有的运行、失败、待审批与需处理字段，不推测其它状态。
   // 规格 6.1 / 6.5：运行中是中性弧；失败、待审批、需要处理都在等人，用琥珀圆点 + 原因文字。
   const statusLabel = (session: SessionSummary) => {
-    if (session.streaming)
+    if (session.streaming && !session.needsAttention)
       return (
         <span className="inline-flex shrink-0 items-center gap-1 text-content-secondary">
           <StatusGlyph status="run" className="size-3.5" />
@@ -310,11 +362,27 @@ export function ChatHistoryPage({
           ? t('chat:chatHistoryPage.statusFailed')
           : session.attentionReason === 'approval'
             ? t('chat:chatHistoryPage.statusApproval')
-            : t('chat:chatHistoryPage.needsAttention')}
+            : session.attentionReason === 'question'
+              ? t('chat:chatHistoryPage.statusQuestion')
+              : t('chat:chatHistoryPage.needsAttention')}
       </span>
     )
   }
 
+  const togglePin = (session: SessionSummary) =>
+    organizeSession(
+      session,
+      { pinned: !session.pinned },
+      session.pinned ? t('chat:chatHistoryPage.unpinned') : t('chat:chatHistoryPage.pinned'),
+    )
+  const copyLink = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(sessionShareHref(id))
+      notify(t('board:action.copied'))
+    } catch {
+      notify(t('board:action.copyFailed'), 'error')
+    }
+  }
   const renderRow = (session: SessionSummary) => {
     const name = session.name || t('chat:chatHistoryPage.untitledChat')
     const model =
@@ -322,6 +390,7 @@ export function ChatHistoryPage({
         ? String(session.model).split('/').at(-1)
         : ''
     const active = session.id === activeId
+    const displayTime = sort === 'created' ? session.created || session.modified : session.modified
     const last = session.lastMessage
     const summary =
       typeof last?.text === 'string' && last.text
@@ -334,9 +403,10 @@ export function ChatHistoryPage({
         key={session.id}
         data-history-session={session.id}
         data-current={active || undefined}
+        aria-current={active || undefined}
         // 本设备当前会话：名称前 3px 石墨刻度（不用强调色，规格 6.1）。
         className={cn(
-          'chat-history-row relative',
+          'chat-history-row group/row relative [&>div]:min-h-[54px] [&>div]:py-2 max-[650px]:[&>div]:min-h-14',
           active &&
             'after:absolute after:top-3.5 after:bottom-3.5 after:-left-3 after:w-[3px] after:rounded-r-[3px] after:bg-star max-[650px]:after:-left-2.5',
         )}
@@ -359,19 +429,23 @@ export function ChatHistoryPage({
             </strong>
           </span>
         }
-        // 摘要是最后一次对话（最后一条有文字的消息），停在用户那句时标上“你：”；
-        // 旧 Runtime 没有这个字段时退回首条消息。项目已经写在分区标题或筛选里，行内不再重复。
+        nameMeta={
+          !byProject &&
+          !project && (
+            <span className="block max-w-[min(20vw,9rem)] truncate" title={session.cwd}>
+              {projectLabels.get(sessionWorkspaceKey(session))}
+            </span>
+          )
+        }
         description={
-          <span className={cn('line-clamp-2', summary ? 'text-content-secondary' : undefined)}>
+          <span className={cn('line-clamp-1', summary ? 'text-content-secondary' : undefined)}>
             {summary || t('chat:chatHistoryPage.noMessageSummary')}
           </span>
         }
         meta={
           <>
             {statusLabel(session)}
-            {session.archived && query.trim() && (
-              <Badge>{t('chat:chatHistoryPage.archived')}</Badge>
-            )}
+            {session.archived && searching && <Badge>{t('chat:chatHistoryPage.archived')}</Badge>}
             <span className="shrink-0 tabular-nums">
               {t('chat:chatHistoryPage.countMessages', {
                 count: session.messageCount || 0,
@@ -392,98 +466,110 @@ export function ChatHistoryPage({
             />
           </>
         }
-        status={<time dateTime={session.modified}>{relativeTime(session.modified, language)}</time>}
+        status={<time dateTime={displayTime}>{relativeTime(displayTime, language)}</time>}
         actions={
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-8 shrink-0 text-content-muted max-[650px]:size-11 pointer-coarse:size-11"
-                aria-label={t('chat:chatHistoryPage.moreActionsForChat', {
-                  name,
-                })}
-              >
-                <MoreHorizontal size={16} />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-48">
-              <DropdownMenuItem className="min-h-11" onSelect={() => void renameSession(session)}>
-                <Pencil />
-                {t('chat:chatHistoryPage.renameChat')}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                className="min-h-11"
-                onSelect={() =>
-                  void organizeSession(
-                    session,
-                    { pinned: !session.pinned },
-                    session.pinned
-                      ? t('chat:chatHistoryPage.unpinned')
-                      : t('chat:chatHistoryPage.pinned'),
-                  )
-                }
-              >
-                {session.pinned ? <PinOff /> : <Pin />}
-                {session.pinned ? t('chat:chatHistoryPage.unpin') : t('chat:chatHistoryPage.pin')}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                className="min-h-11"
-                onSelect={() =>
-                  void organizeSession(
-                    session,
-                    { archived: !session.archived },
-                    session.archived
-                      ? t('chat:chatHistoryPage.restored')
-                      : t('chat:chatHistoryPage.movedToArchive'),
-                  )
-                }
-              >
-                {session.archived ? <ArchiveRestore /> : <Archive />}
-                {session.archived
-                  ? t('chat:chatHistoryPage.restore')
-                  : t('chat:chatHistoryPage.archive')}
-              </DropdownMenuItem>
-              {session.unread && (
+          <>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-pressed={Boolean(session.pinned)}
+              aria-label={
+                session.pinned ? t('chat:chatHistoryPage.unpin') : t('chat:chatHistoryPage.pin')
+              }
+              className={cn(
+                'size-7 text-content-muted transition-opacity max-[650px]:hidden pointer-coarse:hidden',
+                !session.pinned &&
+                  'opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100',
+              )}
+              onClick={() => void togglePin(session)}
+            >
+              {session.pinned ? <PinOff /> : <Pin />}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 shrink-0 text-content-muted max-[650px]:size-11 pointer-coarse:size-11"
+                  aria-label={t('chat:chatHistoryPage.moreActionsForChat', {
+                    name,
+                  })}
+                >
+                  <MoreHorizontal size={16} />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-48">
+                <DropdownMenuItem className="min-h-11" onSelect={() => void renameSession(session)}>
+                  <Pencil />
+                  {t('chat:chatHistoryPage.renameChat')}
+                </DropdownMenuItem>
+                <DropdownMenuItem className="min-h-11" onSelect={() => void togglePin(session)}>
+                  {session.pinned ? <PinOff /> : <Pin />}
+                  {session.pinned ? t('chat:chatHistoryPage.unpin') : t('chat:chatHistoryPage.pin')}
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   className="min-h-11"
                   onSelect={() =>
                     void organizeSession(
                       session,
-                      { read: true },
-                      t('chat:chatHistoryPage.markedRead'),
+                      { archived: !session.archived },
+                      session.archived
+                        ? t('chat:chatHistoryPage.restored')
+                        : t('chat:chatHistoryPage.movedToArchive'),
                     )
                   }
                 >
-                  {t('chat:chatHistoryPage.markRead')}
+                  {session.archived ? <ArchiveRestore /> : <Archive />}
+                  {session.archived
+                    ? t('chat:chatHistoryPage.restore')
+                    : t('chat:chatHistoryPage.archive')}
                 </DropdownMenuItem>
-              )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                variant="destructive"
-                className="min-h-11"
-                onSelect={() => void deleteSession(session)}
-              >
-                <Trash2 />
-                {t('chat:chatHistoryPage.deleteChat')}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+                {session.unread && (
+                  <DropdownMenuItem
+                    className="min-h-11"
+                    onSelect={() =>
+                      void organizeSession(
+                        session,
+                        { read: true },
+                        t('chat:chatHistoryPage.markedRead'),
+                      )
+                    }
+                  >
+                    {t('chat:chatHistoryPage.markRead')}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem className="min-h-11" onSelect={() => void copyLink(session.id)}>
+                  <Link />
+                  {t('board:menu.copyLink')}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  className="min-h-11"
+                  onSelect={() => void deleteSession(session)}
+                >
+                  <Trash2 />
+                  {t('chat:chatHistoryPage.deleteChat')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
         }
       />
     )
   }
 
   const title = t('chat:chatHistoryPage.chatHistory')
-  const emptyTitle = query
-    ? t('chat:chatHistoryPage.noMatchingConversations')
-    : historyView === 'archived'
-      ? t('chat:chatHistoryPage.noArchivedChats')
-      : sessions.length
-        ? t('chat:chatHistoryPage.noActiveChats')
-        : t('chat:chatHistoryPage.noConversationsHaveLeftAnEchoYet')
-  const emptyDescription = query
+  const emptyTitle =
+    searching || (filtered && scopeCounts[historyView] > 0)
+      ? t('chat:chatHistoryPage.noMatchingConversations')
+      : historyView === 'archived'
+        ? t('chat:chatHistoryPage.noArchivedChats')
+        : sessions.length
+          ? t('chat:chatHistoryPage.noActiveChats')
+          : t('chat:chatHistoryPage.noConversationsHaveLeftAnEchoYet')
+  const emptyDescription = filtered
     ? t('chat:chatHistoryPage.tryADifferentSearch')
     : historyView === 'archived'
       ? t('chat:chatHistoryPage.archivedChatsAppearHere')
@@ -493,6 +579,7 @@ export function ChatHistoryPage({
 
   return (
     <FeaturePage
+      className="max-[650px]:[&_input[type=search]]:min-h-11"
       title={title}
       description={t('chat:chatHistoryPage.lede')}
       back={
@@ -509,7 +596,7 @@ export function ChatHistoryPage({
               id={FEATURE_SEARCH_INPUT_ID}
               value={query}
               onValueChange={setQuery}
-              placeholder={t('navigation:pageHeader.searchPage', { page: title })}
+              placeholder={t('chat:chatHistoryPage.searchPlaceholder')}
               shortcut={searchShortcut}
               clearLabel={t('navigation:more.clearSearch')}
             />
@@ -526,75 +613,62 @@ export function ChatHistoryPage({
             )
           }
           filters={
-            // 分段控件、项目下拉与统计同一行：选中段抬起为键帽，计数用等宽数字；
-            // 手机上分段与刷新一行、项目下拉另起一整行，高 44。
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-2 max-[650px]:contents">
-                <div
-                  role="group"
-                  aria-label={t('chat:chatHistoryPage.historySections')}
-                  className="inline-grid h-8 grid-cols-2 rounded-md border border-stroke bg-chrome p-[3px] max-[650px]:h-auto max-[650px]:flex-1 max-[650px]:rounded-[10px] pointer-coarse:h-auto"
-                >
-                  {(['active', 'archived'] as const).map((view) => (
-                    <button
-                      key={view}
-                      type="button"
-                      aria-pressed={historyView === view}
-                      aria-label={
-                        view === 'active'
-                          ? t('chat:chatHistoryPage.activeChatsCount', { count: viewCounts.active })
-                          : t('chat:chatHistoryPage.archivedChats', { count: viewCounts.archived })
-                      }
-                      className={cn(
-                        'inline-flex min-w-0 items-center justify-center gap-1.5 rounded-sm border border-transparent px-3 text-sm text-content-secondary transition-colors duration-(--d-fast) hover:text-content max-[650px]:h-11 max-[650px]:text-base pointer-coarse:h-11',
-                        historyView === view &&
-                          'border-key-border bg-key font-medium text-content shadow-key',
-                      )}
-                      onClick={() => setHistoryView(view)}
-                    >
-                      {view === 'active'
-                        ? t('chat:chatHistoryPage.activeChats')
-                        : t('chat:chatHistoryPage.archived')}
-                      <span
-                        className={cn(
-                          'text-xs font-normal tabular-nums',
-                          historyView === view ? 'text-content-secondary' : 'text-content-muted',
-                        )}
-                      >
-                        {viewCounts[view]}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                {/* 项目筛选：全部项目时按项目分区，选中一个项目时只看它、按时间分区。 */}
+            <div className="flex min-w-0 flex-col gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {!searching && (
+                  <SegmentedControl<HistoryView>
+                    aria-label={t('chat:chatHistoryPage.historySections')}
+                    value={historyView}
+                    onValueChange={(view) => {
+                      setHistoryView(view)
+                      setScope('all')
+                    }}
+                    options={[
+                      {
+                        value: 'active',
+                        label: t('chat:chatHistoryPage.activeChats'),
+                        count: scopeCounts.active,
+                        ariaLabel: t('chat:chatHistoryPage.activeChatsCount', {
+                          count: scopeCounts.active,
+                        }),
+                      },
+                      {
+                        value: 'archived',
+                        label: t('chat:chatHistoryPage.archived'),
+                        count: scopeCounts.archived,
+                        ariaLabel: t('chat:chatHistoryPage.archivedChats', {
+                          count: scopeCounts.archived,
+                        }),
+                      },
+                    ]}
+                  />
+                )}
+                {!searching && !project && (
+                  <SegmentedControl<HistoryLayout>
+                    aria-label={t('chat:chatHistoryPage.layout')}
+                    value={layout}
+                    onValueChange={setLayout}
+                    options={[
+                      { value: 'timeline', label: t('chat:chatHistoryPage.timeline') },
+                      { value: 'project', label: t('board:group.project') },
+                    ]}
+                  />
+                )}
                 <AppSelect
-                  aria-label={t('board:filter.projects')}
-                  className="w-48 max-[650px]:order-last max-[650px]:w-full"
-                  value={project}
-                  onChange={(event) => setProjectFilter(event.target.value)}
+                  aria-label={t('chat:chatHistoryPage.sort')}
+                  value={sort}
+                  className="w-auto max-w-full"
+                  onChange={(event) => setSort(event.target.value as HistorySort)}
                 >
-                  <option value="">{t('board:filter.allProjects')}</option>
-                  {projects.map((item) => (
-                    <option key={item.key} value={item.key}>
-                      {item.label}
-                    </option>
-                  ))}
+                  <option value="activity">{t('chat:chatHistoryPage.sortActivity')}</option>
+                  <option value="modified">{t('chat:chatHistoryPage.sortModified')}</option>
+                  <option value="created">{t('chat:chatHistoryPage.sortCreated')}</option>
+                  <option value="title">{t('chat:chatHistoryPage.sortTitle')}</option>
                 </AppSelect>
-              </div>
-              <div className="flex min-w-0 items-center gap-1 text-xs text-content-muted tabular-nums">
-                <span className={cn('truncate', !query && 'max-[650px]:hidden')}>
-                  {t('chat:chatHistoryPage.countChatHistoryItems', { count: sessions.length })}
-                  {' · '}
-                  {query
-                    ? t('chat:chatHistoryPage.countCurrentlyFiltered', { count: total })
-                    : byProject
-                      ? t('chat:chatHistoryPage.groupedByProject')
-                      : t('chat:chatHistoryPage.sortedByMostRecentlyUpdated')}
-                </span>
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  className="text-content-muted max-[650px]:size-11 pointer-coarse:size-11"
+                  className="ml-auto text-content-muted max-[650px]:size-11"
                   aria-label={t('chat:chatHistoryPage.refresh')}
                   title={t('chat:chatHistoryPage.refresh')}
                   onClick={() => void load()}
@@ -602,6 +676,106 @@ export function ChatHistoryPage({
                 >
                   {loading ? <OrbitSpinner className="text-current" /> : <RefreshCw size={14} />}
                 </Button>
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+                {historyView === 'active' && !searching && (
+                  <div
+                    role="group"
+                    aria-label={t('chat:chatHistoryPage.statusFilter')}
+                    className="flex flex-wrap gap-1"
+                  >
+                    {(['all', 'attention', 'running', 'pinned'] as const)
+                      .filter((key) => key === 'all' || scopeCounts[key] > 0 || scope === key)
+                      .map((key) => (
+                        <Button
+                          key={key}
+                          size="sm"
+                          className="max-[650px]:min-h-11"
+                          variant={scope === key ? 'secondary' : 'ghost'}
+                          aria-pressed={scope === key}
+                          onClick={() => setScope(key)}
+                        >
+                          {scopeLabels[key]}
+                          <span className="text-xs text-content-muted tabular-nums">
+                            {scopeCounts[key === 'all' ? 'active' : key]}
+                          </span>
+                        </Button>
+                      ))}
+                  </div>
+                )}
+                {projects.length > 0 &&
+                  (phone || projects.length > 6 ? (
+                    <AppSelect
+                      aria-label={t('board:filter.projects')}
+                      value={project}
+                      className="w-56 max-w-full max-[650px]:w-full"
+                      onChange={(event) => setProjectFilter(event.target.value)}
+                    >
+                      <option value="">{t('board:filter.allProjects')}</option>
+                      {projects.map((item) => (
+                        <option
+                          key={item.key}
+                          value={item.key}
+                        >{`${item.label} (${projectCounts.get(item.key) || 0})`}</option>
+                      ))}
+                    </AppSelect>
+                  ) : (
+                    <div
+                      role="group"
+                      aria-label={t('board:filter.projects')}
+                      className="flex min-w-0 flex-wrap gap-1"
+                    >
+                      <Button
+                        variant={!project ? 'secondary' : 'ghost'}
+                        size="sm"
+                        className="max-[650px]:min-h-11"
+                        aria-pressed={!project}
+                        onClick={() => setProjectFilter('')}
+                      >
+                        {t('board:filter.allProjects')}
+                      </Button>
+                      {projects.map((item) => (
+                        <Button
+                          key={item.key}
+                          size="sm"
+                          className="max-w-full max-[650px]:min-h-11"
+                          variant={project === item.key ? 'secondary' : 'ghost'}
+                          aria-pressed={project === item.key}
+                          title={item.cwd}
+                          onClick={() => setProjectFilter(item.key)}
+                        >
+                          <span className="truncate">{item.label}</span>
+                          <span className="text-xs text-content-muted tabular-nums">
+                            {projectCounts.get(item.key) || 0}
+                          </span>
+                        </Button>
+                      ))}
+                    </div>
+                  ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-content-muted tabular-nums">
+                <span role="status">
+                  {filtered
+                    ? t('chat:chatHistoryPage.countCurrentlyFiltered', {
+                        count: total,
+                        total: searching ? sessions.length : scopeCounts[historyView],
+                      })
+                    : t('chat:chatHistoryPage.countChatHistoryItems', { count: total })}
+                </span>
+                {filtered && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="max-[650px]:min-h-11"
+                    onClick={() => {
+                      setQuery('')
+                      setProjectFilter('')
+                      setScope('all')
+                    }}
+                  >
+                    {t('board:filter.clear')}
+                  </Button>
+                )}
               </div>
             </div>
           }
@@ -632,32 +806,46 @@ export function ChatHistoryPage({
         <>
           {/* 读取成功后的操作失败（重命名、整理、删除）与刷新失败：写在列表上方，列表保留。 */}
           {(error || listError) && <FeatureAlert>{error || listError}</FeatureAlert>}
-          {byProject && byProject.total ? (
+          {grouped && grouped.total ? (
             <div className="chat-history-list">
-              {byProject.groups.map((group) => {
+              {grouped.groups.map((group) => {
                 const label = projectLabels.get(group.key) || workspaceName(group.cwd, language)
                 return (
-                  // 每个项目一个分区，标题旁是它在筛选结果里的会话数；只列最近几条，其余进入这个项目看。
                   <FeatureSection
                     key={group.key}
                     data-history-project={group.key}
-                    title={label}
+                    title={
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="max-w-full max-[650px]:min-h-11"
+                        title={group.cwd}
+                        onClick={() => setProjectFilter(group.key)}
+                      >
+                        <span className="truncate">{label}</span>
+                      </Button>
+                    }
                     count={group.count}
                     actions={
-                      group.count > group.items.length && (
+                      group.count > HISTORY_PROJECT_PREVIEW && (
                         <Button
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="text-content-secondary tabular-nums"
-                          aria-label={t('chat:chatHistoryPage.showAllInProjectNamed', {
-                            project: label,
-                            count: group.count,
-                          })}
-                          onClick={() => setProjectFilter(group.key)}
+                          className="text-content-secondary tabular-nums max-[650px]:min-h-11"
+                          aria-expanded={expandedProjects.has(group.key)}
+                          onClick={() =>
+                            setExpandedProjects((current) => {
+                              const next = new Set(current)
+                              if (next.has(group.key)) next.delete(group.key)
+                              else next.add(group.key)
+                              return next
+                            })
+                          }
                         >
-                          {t('chat:chatHistoryPage.showAllInProject', { count: group.count })}
-                          <ChevronRight aria-hidden="true" />
+                          {expandedProjects.has(group.key)
+                            ? t('chat:chatHistoryPage.collapse')
+                            : t('chat:chatHistoryPage.showAllInProject', { count: group.count })}
                         </Button>
                       )
                     }
@@ -667,30 +855,30 @@ export function ChatHistoryPage({
                 )
               })}
             </div>
-          ) : !byProject && visible.total ? (
+          ) : list?.total ? (
             <div className="chat-history-list">
-              {visible.groups.map((group) => (
+              {list.groups.map((group) => (
                 // 分组（置顶 / 今天 / 近 7 天 / 更早）各是一个分区，标题旁是该组在完整筛选结果中的会话数。
                 <FeatureSection key={group.key} title={groupLabels[group.key]} count={group.count}>
                   <FeatureList>{group.items.map(renderRow)}</FeatureList>
                 </FeatureSection>
               ))}
-              {visible.total > HISTORY_BATCH_SIZE && (
+              {list.total > HISTORY_BATCH_SIZE && (
                 <div className="flex justify-center pt-4">
-                  {visible.total > visible.items.length ? (
+                  {list.total > list.items.length ? (
                     <Button
                       type="button"
                       variant="secondary"
                       className="tabular-nums max-[650px]:min-h-11 pointer-coarse:min-h-11"
                       onClick={() => {
                         const nextCount = visibleCount + HISTORY_BATCH_SIZE
-                        completedBatchFocusRef.current = nextCount >= visible.total
+                        completedBatchFocusRef.current = nextCount >= list.total
                         setPageLimit({ filterKey, count: nextCount })
                       }}
                     >
                       {t('chat:chatHistoryPage.loadMoreChats', {
-                        shown: visible.items.length,
-                        total: visible.total,
+                        shown: list.items.length,
+                        total: list.total,
                       })}
                     </Button>
                   ) : (
@@ -700,7 +888,7 @@ export function ChatHistoryPage({
                       role="status"
                       className="py-2 text-xs text-content-muted tabular-nums"
                     >
-                      {t('chat:chatHistoryPage.allChatsShown', { count: visible.total })}
+                      {t('chat:chatHistoryPage.allChatsShown', { count: list.total })}
                     </p>
                   )}
                 </div>

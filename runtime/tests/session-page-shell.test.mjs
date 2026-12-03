@@ -36,11 +36,12 @@ test('rapid option-arrow presses start from the switch that has not committed ye
   // 起点仍是路由器的最新去向；顺序是用户看得见的侧栏顺序：常驻的状态组，再是“最近”。
   assert.match(
     sidebar,
-    /adjacentSidebarSession\(\s*visibleOrderRef\.current,\s*propsRef\.current\.resolveCurrentId\(\) \|\| null,/,
+    /adjacentSidebarSession\(\s*order,\s*propsRef\.current\.resolveCurrentId\(\) \|\| null,/,
   )
+  assert.match(sidebar, /viewMode === 'recent' \? recents\.recentRows : recents\.rows/)
   assert.match(
     sidebar,
-    /visibleOrderRef\.current = \[\s*\.\.\.new Set\(\[\s*\.\.\.sidebarStatusGroups\(model\)\.flatMap\(\(group\) => group\.rows\.map\(\(row\) => row\.id\)\),\s*\.\.\.recents\.recentRows\.map\(\(row\) => row\.id\),\s*\.\.\.recents\.rows\.map\(\(row\) => row\.id\),\s*\]\)/,
+    /const order = list\s*\? [\s\S]*?sidebarRows\(list\)[\s\S]*?: visibleOrderRef\.current/,
   )
 })
 
@@ -323,7 +324,32 @@ test('the sidebar reads the board store and keeps escape for its own temporary e
   assert.match(sidebar, /matchesBoardShortcut\(event\.nativeEvent, boardBindings\.boardDeny\)/)
   // Esc 只收回临时展开的侧栏，不离开页面。
   assert.match(shell, /if \(event\.key !== 'Escape'[\s\S]{0,120}setPeeking\(false\)/)
-  assert.doesNotMatch(sidebar, /'Escape'/)
+  assert.match(
+    sidebar,
+    /event\.key === 'Escape'[\s\S]{0,220}event\.stopPropagation\(\)\s*closeFilter\(\)/,
+  )
+})
+
+test('all chats stays below the desktop and drawer scrollers and outside the five-entry rail', async () => {
+  const [shell, drawer] = await Promise.all([
+    read('src/app/ShellSidebar.tsx'),
+    read('src/app/PhoneDrawer.tsx'),
+  ])
+  for (const [source, scroller] of [
+    [shell, 'data-sidebar-scroll'],
+    [drawer, 'data-drawer-sessions'],
+  ]) {
+    assert.match(
+      source.slice(source.indexOf(scroller)),
+      /\{content\}\s*<\/div>\s*<div className="flex-none px-2">\{historyLink\}<\/div>/,
+    )
+  }
+  const rail = shell.slice(shell.indexOf('function SidebarRail('))
+  assert.deepEqual(
+    [...rail.matchAll(/railButton\('([^']+)'/g)].map((match) => match[1]),
+    ['newTask', 'search', 'board', 'features', 'settings'],
+  )
+  assert.doesNotMatch(rail, /historyLink/)
 })
 
 test('sidebar rows never set Chinese text in monospace', async () => {

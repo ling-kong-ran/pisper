@@ -355,11 +355,13 @@ try {
     waitFor: (options) =>
       page.waitForFunction(
         (expected) =>
-          Object.entries(expected).every(
-            ([group, count]) =>
-              document.querySelector(`[data-sidebar-group="${group}"] [data-sidebar-count]`)
-                ?.textContent === String(count),
-          ),
+          Object.entries(expected).every(([group, count]) => {
+            const badge = document.querySelector(
+              `[data-sidebar-group="${group}"] [data-sidebar-count]`,
+            )
+            if (badge) return badge.textContent === String(count)
+            return count === 0 && Object.values(expected).some((value) => value > 0)
+          }),
         { running, attention },
         options,
       ),
@@ -1509,7 +1511,7 @@ try {
 
   // 使用真实历史页操作，避免从测试进程直接删除仍被活动视图读取的会话。
   await page.goto(base + '/#/chat/history')
-  await page.getByRole('heading', { level: 1, name: '历史会话', exact: true }).waitFor()
+  await page.getByRole('heading', { level: 1, name: '全部会话', exact: true }).waitFor()
   await page.getByRole('button', { name: 'PI background-run QA 的更多操作', exact: true }).click()
   await page.getByRole('menuitem', { name: '重命名会话', exact: true }).click()
   const renameDialog = page.getByRole('dialog', { name: '重命名会话', exact: true })
@@ -1550,7 +1552,7 @@ try {
   await verifyMemoryLifecycle({ page, base, api, runtime: runtime.runtime, report, output })
 
   const routes = [
-    ['/chat/history', 'chatHistory', '历史会话'],
+    ['/chat/history', 'chatHistory', '全部会话'],
     ['/assets', 'assets', '资产'],
     ['/workflows', 'workflows', '工作流'],
     ['/workflows/new', 'workflowCreate', '新建工作流'],

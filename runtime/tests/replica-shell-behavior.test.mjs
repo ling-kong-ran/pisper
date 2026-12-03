@@ -20,10 +20,14 @@ test('the v2 sidebar has a fixed width instead of a draggable, persisted one', a
   ])
   assert.match(shell, /collapsed \? 'w-\[60px\]' : 'w-\[268px\]'/)
   assert.doesNotMatch(shell, /pointermove|cursor-col-resize|role="separator"|sidebarWidth/)
-  // 偏好的序列化只写两个布尔值和收起的工作区（不落盘任何宽度）。
+  // 偏好的序列化只落盘收起布尔值、视图模式与工作区折叠记录（不落盘任何宽度）。
   assert.match(
     store,
-    /return JSON\.stringify\(\{\s*collapsed: preference\.collapsed === true,\s*doneCollapsed: preference\.doneCollapsed === true,\s*collapsedWorkspaces: workspaceKeys\(preference\.collapsedWorkspaces\),\s*\}\)/,
+    /export function serializeSidebarPreference\(preference: SidebarPreference\)\s*\{\s*return JSON\.stringify\(parseSidebarPreference\(preference\)\)\s*\}/,
+  )
+  assert.match(
+    store,
+    /collapsed: source\.collapsed === true,\s*doneCollapsed: source\.doneCollapsed === true,\s*viewMode: source\.viewMode === 'recent' \? 'recent' : 'projects',\s*collapsedWorkspaces,\s*openedWorkspaces: workspaceKeys\(source\.openedWorkspaces\)\.filter\(/,
   )
   assert.doesNotMatch(store, /width:|Width:/)
   await assert.rejects(readFile('src/lib/sidebar-width.ts', 'utf8'), { code: 'ENOENT' })

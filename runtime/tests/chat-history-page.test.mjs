@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   canSplitHistorySessions,
+  countHistoryProjects,
+  countHistoryScopes,
   HISTORY_BATCH_SIZE,
   HISTORY_PROJECT_PREVIEW,
   selectHistoryProjects,
@@ -116,5 +118,165 @@ test('history search also matches the last message summary', () => {
   assert.deepEqual(
     selectHistoryProjects(sessions, 'rebase').groups.map((group) => group.count),
     [1],
+  )
+})
+
+test('tokens span project aliases, messages and metadata before batching both archive views', () => {
+  const sessions = Array.from({ length: 63 }, (_, i) => ({
+    id: String(i),
+    name: 'Review',
+    cwd: '/tmp/task',
+    projectCwd: '/work/a',
+    firstMessage: 'Build',
+    lastMessage: { text: 'Release ready' },
+    model: 'M42',
+    archived: i % 2 === 0,
+  }))
+  sessions.push({ ...sessions[0], id: 'other', projectCwd: '/work/b' })
+  const options = { projectLabels: new Map([['/work/a', 'Blue Team']]), scope: 'attention' }
+  const query = ' TEAM  ready\tM42 review Build '
+  for (const view of ['active', 'archived']) {
+    const first = selectHistorySessions(sessions, query, 50, view, options)
+    assert.deepEqual(
+      [...countHistoryProjects(sessions, view, options.scope, query, options.projectLabels)],
+      [['/work/a', 63]],
+    )
+    assert.equal(first.total, 63)
+    assert.equal(first.items.length, 50)
+    const full = selectHistorySessions(sessions, query, 100, view, options)
+    assert.equal(full.items.length, 63)
+    assert.ok(full.items.some((item) => item.archived) && full.items.some((item) => !item.archived))
+    assert.equal(selectHistoryProjects(sessions, query, view, 5, options).total, 63)
+    assert.equal(
+      selectHistorySessions(sessions, query, 100, view, { ...options, project: '/work/b' }).total,
+      0,
+    )
+  }
+})
+
+test('scope and project counts follow the same archive and workspace filters as the list', () => {
+  const sessions = [
+    { id: 'a', cwd: '/a', needsAttention: true, pinned: true },
+    { id: 'b', cwd: '/tmp/task', projectCwd: '/a', streaming: true },
+    { id: 'c', cwd: '/a', archived: true, needsAttention: true, streaming: true, pinned: true },
+    { id: 'd', projectless: true, cwd: '/tmp', streaming: true },
+  ]
+  assert.deepEqual(countHistoryScopes(sessions), {
+    active: 3,
+    archived: 1,
+    attention: 1,
+    running: 2,
+    pinned: 1,
+  })
+  assert.deepEqual(countHistoryScopes(sessions, '/a'), {
+    active: 2,
+    archived: 1,
+    attention: 1,
+    running: 1,
+    pinned: 1,
+  })
+  for (const [scope, expected] of Object.entries({
+    all: ['a', 'b', 'd'],
+    attention: ['a'],
+    running: ['b', 'd'],
+    pinned: ['a'],
+  })) {
+    assert.deepEqual(
+      selectHistorySessions(sessions, '', 50, 'active', { scope }).items.map((s) => s.id),
+      expected,
+    )
+    assert.deepEqual(
+      [...countHistoryProjects(sessions, 'active', scope)],
+      scope === 'running'
+        ? [
+            ['/a', 1],
+            ['\0', 1],
+          ]
+        : scope === 'all'
+          ? [
+              ['/a', 2],
+              ['\0', 1],
+            ]
+          : [['/a', 1]],
+    )
+    assert.deepEqual([...countHistoryProjects(sessions, 'archived', scope)], [['/a', 1]])
+    assert.equal(selectHistoryProjects(sessions, '', 'active', 5, { scope }).total, expected.length)
+  }
+})
+
+test('sort dates determine timeline buckets, while title uses numeric order and puts empty titles last', () => {
+  const today = new Date(2026, 0, 20, 12).toISOString()
+  const week = new Date(2026, 0, 18, 12).toISOString()
+  const old = new Date(2025, 0, 1, 12).toISOString()
+  const sessions = [
+    { id: 'one', name: ' Item 10', activityOrder: today, modified: old, created: week },
+    { id: 'two', name: 'item 2', activityOrder: old, modified: today, created: old },
+    { id: 'three', name: '  ', modified: week, created: today },
+    { id: 'pin', pinned: true, modified: old },
+  ]
+  for (const [sort, expected] of Object.entries({
+    activity: ['one', 'three', 'two'],
+    modified: ['two', 'three', 'one'],
+    created: ['three', 'one', 'two'],
+    title: ['two', 'one', 'three'],
+  })) {
+    const list = selectHistorySessions(sessions, '', 50, 'active', { sort, now: Date.parse(today) })
+    assert.deepEqual(
+      list.items.map((s) => s.id),
+      ['pin', ...expected],
+    )
+    assert.deepEqual(
+      list.groups.map((g) => g.key),
+      sort === 'title' || sort === 'activity'
+        ? ['pinned', 'all']
+        : ['pinned', 'today', 'week', 'earlier'],
+    )
+    assert.deepEqual(
+      list.groups.flatMap((g) => g.items),
+      list.items,
+    )
+  }
+  const sequence = [
+    { id: 'old', modified: today },
+    { id: 'last', activityOrder: 12, modified: old },
+    { id: 'tie', activityOrder: 12, modified: week },
+  ]
+  assert.deepEqual(
+    selectHistorySessions(sequence, '', 50, 'active', { sort: 'activity' }).items.map((s) => s.id),
+    ['tie', 'last', 'old'],
+  )
+})
+
+test('remembered workspace order survives new activity and only expanded projects exceed the preview', () => {
+  const sessions = [
+    ...['/a', '/b', '/c'].flatMap((cwd, day) =>
+      Array.from({ length: 8 }, (_, i) => ({
+        id: cwd + i,
+        name: 'Issue ' + (8 - i),
+        cwd,
+        modified: `2026-01-0${day + 1}`,
+      })),
+    ),
+    { id: 'loose', projectless: true, modified: '2026-01-30' },
+  ]
+  const options = { projectOrder: ['/a'], sort: 'title', expandedProjects: new Set(['/a']) }
+  const { groups } = selectHistoryProjects(sessions, '', 'active', 5, options)
+  assert.deepEqual(
+    groups.map((g) => [g.key, g.items.length]),
+    [
+      ['/a', 8],
+      ['/c', 5],
+      ['/b', 5],
+      ['\0', 1],
+    ],
+  )
+  assert.equal(groups[0].items[0].name, 'Issue 1')
+  const reordered = selectHistoryProjects(sessions, '', 'active', 5, {
+    ...options,
+    projectOrder: ['\0', '/b', '/a'],
+  })
+  assert.deepEqual(
+    reordered.groups.map((g) => g.key),
+    ['\0', '/b', '/a', '/c'],
   )
 })

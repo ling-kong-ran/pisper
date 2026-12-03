@@ -85,6 +85,14 @@ export function sessionPath(id = NEW_SESSION_ROUTE_ID) {
   return `/board/${encodeURIComponent(id || NEW_SESSION_ROUTE_ID)}`
 }
 
+// 桌面哈希路由和 Web 路由都应复制能直接定位到会话的地址。
+export function sessionShareHref(id: string) {
+  const { origin, pathname, search, hash } = window.location
+  return hash.startsWith('#/')
+    ? `${origin}${pathname}${search}#${sessionPath(id)}`
+    : `${origin}${sessionPath(id)}`
+}
+
 // 从会话页路径取 sessionId；非会话页返回空串，非法编码同样视为空。
 export function sessionIdFromPath(pathname: string) {
   const match = /^\/board\/([^/]+)\/?$/.exec(pathname)

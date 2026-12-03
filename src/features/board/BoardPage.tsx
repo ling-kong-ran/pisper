@@ -581,10 +581,15 @@ function OverviewPage({
                 </div>
                 {cardsLayout === 'popover' && overviewComponents('popover')}
                 {ready && model.total > 0 && (
-                  <Button variant="outline" onClick={onNewTask}>
-                    <SquarePen aria-hidden="true" />
-                    {t('board:overview.newTask')}
-                  </Button>
+                  <>
+                    <Button variant="ghost" onClick={onOpenHistory} data-overview-header-history>
+                      {t('board:sidebar.allChats')}
+                    </Button>
+                    <Button variant="outline" onClick={onNewTask}>
+                      <SquarePen aria-hidden="true" />
+                      {t('board:overview.newTask')}
+                    </Button>
+                  </>
                 )}
               </header>
             )}

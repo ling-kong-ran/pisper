@@ -5,6 +5,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
+  X,
   AlertCircle,
   LoaderCircle,
   MessageSquare,
@@ -18,6 +19,15 @@ import {
 import { useI18n } from '@/app/use-i18n'
 import { startupQueryOptions } from '@/lib/startup-queries'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
+import { InputGroup, InputGroupInput } from '@/components/ui/input-group'
+import {
+  compareSessionActivity,
+  matchesSessionTokens,
+  sessionSearchTokens,
+} from '@/features/chat/session-search'
+import { sessionWorkspaceKey } from '@/features/chat/session-workspaces'
+import { useWorkspaceOrderStore } from '@/features/chat/workspace-order-store'
 import { Kbd } from '@/components/ui/kbd'
 import { relativeTime } from '@/lib/format'
 import { useOverlayFocusReturn } from '@/hooks/useOverlayFocusReturn'
@@ -34,6 +44,11 @@ type SessionSummary = {
   id: string
   name?: string
   firstMessage?: string
+  lastMessage?: { role?: string; text?: string } | null
+  model?: string
+  archived?: boolean
+  activityOrder?: string | number
+  projectCwd?: string
   cwd?: string
   projectless?: boolean
   modified: string
@@ -67,7 +82,7 @@ type CommandEntry = {
 type CommandPaletteProps = {
   navigation: Navigation
   onClose: () => void
-  onNavigate: (page: string) => void
+  onNavigate: (page: string, options?: { state: { historyQuery: string } }) => void
   onOpenSession: (
     sessionId: string,
     targetEntryId?: string,
@@ -108,7 +123,17 @@ export function CommandPalette({
     runtimeFeatureAvailable(capabilities, 'terminal')
   const sessionQuery = useQuery(startupQueryOptions<{ sessions?: SessionSummary[] }>('sessions'))
   const { isError: sessionsError, refetch: refetchSessions } = sessionQuery
-  const sessions = useMemo(() => sessionQuery.data?.sessions || [], [sessionQuery.data])
+  const names = useWorkspaceOrderStore((state) => state.names)
+  const sessions = useMemo(
+    () => [...(sessionQuery.data?.sessions || [])].sort(compareSessionActivity),
+    [sessionQuery.data],
+  )
+  const matchingSessions = useMemo(() => {
+    const tokens = sessionSearchTokens(keyword)
+    return sessions.filter((session) =>
+      matchesSessionTokens(session, tokens, names[sessionWorkspaceKey(session)]),
+    )
+  }, [sessions, keyword, names])
   const [labelMatches, setLabelMatches] = useState<SessionTreeLabelMatch[]>([])
   const [labelsSearching, setLabelsSearching] = useState(false)
   const [labelsError, setLabelsError] = useState(false)
@@ -256,22 +281,33 @@ export function CommandPalette({
         run: () => setRetry((value) => value + 1),
         keepOpen: true,
       })
-    let sessionCount = 0
-    for (const session of [...sessions].sort(
-      (a, b) => Date.parse(b.modified) - Date.parse(a.modified),
-    )) {
-      if (!matches(session.name, session.firstMessage)) continue
+    const sessionLimit = keyword ? 15 : 8
+    for (const session of matchingSessions.slice(0, sessionLimit)) {
+      const time = relativeTime(session.modified, language)
       result.push({
         id: `session:${session.id}`,
         group: 'sessions',
         Icon: MessageSquare,
         label: session.name || t('navigation:appOverlays.untitledChat'),
-        tag: (!session.projectless && projectName(session.cwd)) || undefined,
+        tag:
+          (!session.projectless &&
+            (names[sessionWorkspaceKey(session)] ||
+              projectName(session.projectCwd || session.cwd))) ||
+          undefined,
         title: session.cwd || undefined,
-        hint: relativeTime(session.modified, language),
+        hint: session.archived ? `${t('navigation:appOverlays.archivedTag')} · ${time}` : time,
         run: () => onOpenSession(session.id),
       })
-      if (++sessionCount >= 8) break
+    }
+    if (matchingSessions.length > sessionLimit) {
+      result.push({
+        id: 'sessions:view-all',
+        group: 'sessions',
+        Icon: Search,
+        label: t('navigation:appOverlays.viewAllMatchingChats', { count: matchingSessions.length }),
+        hint: t('navigation:navigation.chatHistory'),
+        run: () => onNavigate('chatHistory', { state: { historyQuery: keyword } }),
+      })
     }
     if (sessionsError)
       result.push({
@@ -295,7 +331,8 @@ export function CommandPalette({
     onNewChat,
     onOpenSession,
     onToggleTheme,
-    sessions,
+    matchingSessions,
+    names,
     sessionsError,
     refetchSessions,
     t,
@@ -378,6 +415,12 @@ export function CommandPalette({
       </>
     )
   }
+  const updateQuery = (value: string) => {
+    setQuery(value)
+    setActiveId(null)
+    setPointerSnapshot(null)
+    setOpenError('')
+  }
   const searching = labelsSearching || sessionQuery.isPending
   return (
     <Dialog open onOpenChange={(open) => !open && !pendingRef.current && onClose()}>
@@ -399,9 +442,9 @@ export function CommandPalette({
         <DialogDescription className="sr-only">
           {t('navigation:appOverlays.searchPagesChatsOrActions')}
         </DialogDescription>
-        <label className="flex min-h-[52px] shrink-0 items-center gap-2.5 border-b border-stroke-soft px-4 text-content-muted">
+        <InputGroup className="min-h-[52px] shrink-0 gap-2.5 rounded-none border-x-0 border-t-0 border-stroke-soft bg-transparent px-4 text-content-muted">
           <Search className="size-[18px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
-          <input
+          <InputGroupInput
             ref={inputRef}
             autoFocus
             role="combobox"
@@ -413,12 +456,7 @@ export function CommandPalette({
             className="h-[52px] min-w-0 flex-1 border-0 bg-transparent text-base text-content caret-focus outline-none placeholder:text-content-muted"
             value={query}
             readOnly={Boolean(pendingEntryId)}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setActiveId(null)
-              setPointerSnapshot(null)
-              setOpenError('')
-            }}
+            onChange={(event) => updateQuery(event.target.value)}
             onCompositionStart={() => {
               composing.current = true
             }}
@@ -428,8 +466,32 @@ export function CommandPalette({
             onKeyDown={onKeyDown}
             placeholder={t('navigation:appOverlays.searchPagesChatsOrActions')}
           />
+          {query && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={Boolean(pendingEntryId)}
+              className="hidden pointer-coarse:inline-flex max-[650px]:inline-flex max-[650px]:min-h-11"
+              onClick={() => {
+                updateQuery('')
+                inputRef.current?.focus()
+              }}
+            >
+              {t('navigation:more.clearSearch')}
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            disabled={Boolean(pendingEntryId)}
+            className="hidden pointer-coarse:inline-flex max-[650px]:inline-flex max-[650px]:size-11"
+            aria-label={t('navigation:appOverlays.hintClose')}
+            onClick={onClose}
+          >
+            <X />
+          </Button>
           {pendingEntryId && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
-        </label>
+        </InputGroup>
         {pendingEntryId && (
           <span role="status" className="sr-only">
             {pendingEntryId.startsWith('label:')
@@ -551,17 +613,19 @@ export function CommandPalette({
               </div>
             )
           })}
-          {searching && (
-            <div role="status" className="px-2.5 py-2 text-sm text-content-muted">
-              {t('navigation:appOverlays.searchingLabels')}
-            </div>
-          )}
-          {!entries.length && !searching && (
-            <div role="status" className="px-3 py-6 text-center text-sm text-content-muted">
-              {t('navigation:appOverlays.noMatchingResults')}
-            </div>
-          )}
         </div>
+        {searching && (
+          <div role="status" className="px-2.5 py-2 text-sm text-content-muted">
+            {labelsSearching
+              ? t('navigation:appOverlays.searchingLabels')
+              : t('common:pageTemplate.loading')}
+          </div>
+        )}
+        {!entries.length && !searching && (
+          <div role="status" className="px-3 py-6 text-center text-sm text-content-muted">
+            {t('navigation:appOverlays.noMatchingResults')}
+          </div>
+        )}
         {/* 底部键位提示（效果图）：读屏已经从 combobox / listbox 的语义里知道怎么操作，这一行只给眼睛看。 */}
         <div
           aria-hidden="true"

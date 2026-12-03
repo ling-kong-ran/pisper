@@ -30,7 +30,7 @@ export type SessionOrganizationUpdate = {
   archived: boolean
   unread: boolean
   needsAttention: boolean
-  attentionReason: 'approval' | 'failure' | null
+  attentionReason: 'approval' | 'question' | 'failure' | null
 }
 // 解析“消息定位目标”（会话+条目），两个字段都必须是字符串。
 function parseSessionMessageTarget(raw: string | null): SessionMessageTarget | null {
@@ -164,7 +164,10 @@ export function sessionOrganizationUpdateFromEvent(event: Event): SessionOrganiz
     typeof archived !== 'boolean' ||
     typeof unread !== 'boolean' ||
     typeof needsAttention !== 'boolean' ||
-    (attentionReason !== null && attentionReason !== 'approval' && attentionReason !== 'failure')
+    (attentionReason !== null &&
+      attentionReason !== 'approval' &&
+      attentionReason !== 'question' &&
+      attentionReason !== 'failure')
   )
     return null
   return { id, pinned, archived, unread, needsAttention, attentionReason }

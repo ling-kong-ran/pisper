@@ -41,6 +41,28 @@ import {
 const PI_EMPTY_FIRST_MESSAGE = '(no messages)'
 const MAX_MANUAL_SESSION_TITLE_CHARS = 120
 
+// Pi 压缩后的模型上下文只保留最近几轮。会话目录仍统计当前分支的完整对话。
+function catalogConversation(messages, manager) {
+  const history =
+    manager && messages.some((message) => message?.role === 'compactionSummary')
+      ? manager
+          .getBranch()
+          .filter((entry) => entry.type === 'message')
+          .map((entry) => entry.message)
+      : messages
+  return history.filter((message) => message?.role === 'user' || message?.role === 'assistant')
+}
+
+function extractFirstUserText(messages) {
+  const content = messages.find((message) => message?.role === 'user')?.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((item) => item?.type === 'text' && typeof item.text === 'string')
+    .map((item) => item.text)
+    .join(' ')
+}
+
 // 新增的可选字段：还没读到或会话没有文字消息时不出现，旧客户端忽略它。
 function lastMessageField(lastMessage) {
   return lastMessage ? { lastMessage } : {}
@@ -171,17 +193,44 @@ export class SessionLifecycle {
     return value
   }
 
-  touchStoredSession(id, modified) {
+  cachedStoredSession(id) {
     const state = this.getRuntimeState()
-    const cache = state.storedSessionsCache
-    if (!Array.isArray(cache)) return
-    const index = cache.findIndex((session) => session.id === id)
-    if (index < 0) return
+    return (
+      state.storedSessionsUpserts?.get(id) || state.storedSessionsCache?.find((s) => s.id === id)
+    )
+  }
+
+  syncStoredSessionSnapshot(id, value) {
+    const cached = this.cachedStoredSession(id)
+    const path = value?.session?.sessionFile || cached?.path || value?.manager?.getSessionFile?.()
+    if (!path) return
+    const meta = this.getSessionMeta()[id]
+    const session = value?.session
+    const conversation = Array.isArray(session?.messages)
+      ? catalogConversation(session.messages, session.sessionManager)
+      : null
+    const created = cached?.created || new Date(value?.created || value?.modified || Date.now())
+    this.upsertStoredSession({
+      allMessagesText: '',
+      ...cached,
+      id,
+      path,
+      cwd: value?.cwd || meta?.cwd || cached?.cwd || this.cwd,
+      name: meta?.name || value?.name || cached?.name || DEFAULT_SESSION_NAME,
+      created,
+      modified: value?.modified ? new Date(value.modified) : cached?.modified || created,
+      messageCount: conversation?.length ?? cached?.messageCount ?? 0,
+      firstMessage: conversation
+        ? extractFirstUserText(conversation)
+        : (cached?.firstMessage ?? ''),
+    })
+  }
+
+  touchStoredSession(id, modified) {
+    const cached = this.cachedStoredSession(id)
     const timestamp = new Date(modified)
-    if (!Number.isFinite(timestamp.getTime())) return
-    const next = [...cache]
-    next[index] = { ...next[index], modified: timestamp }
-    state.storedSessionsCache = next
+    if (cached && Number.isFinite(timestamp.getTime()))
+      this.upsertStoredSession({ ...cached, modified: timestamp })
   }
 
   // 会话是否在运行：已受理还在准备（startingRuns）、显式 runActive、实时流、或引擎会话 isStreaming 任一为真。
@@ -221,6 +270,7 @@ export class SessionLifecycle {
     this.liveSessions.delete(id)
     this.getPermissions().resolveSession(id, false, APPROVAL_SETTLED.runtimeReleased)
     this.getQuestions()?.cancelSession(id, QUESTION_CANCELLED.runtimeReleased)
+    this.syncStoredSessionSnapshot(id, value)
     try {
       value.session.dispose()
     } finally {
@@ -452,6 +502,8 @@ export class SessionLifecycle {
     })
     const result = sessions.map((session) => {
       const active = this.sessions.get(session.id)
+      const conversation =
+        active && catalogConversation(active.session.messages, active.session.sessionManager)
       const firstMessage =
         session.firstMessage === PI_EMPTY_FIRST_MESSAGE ? '' : session.firstMessage
       const contextModel = active?.session.model
@@ -465,17 +517,13 @@ export class SessionLifecycle {
           session.name ||
           firstMessage ||
           DEFAULT_SESSION_NAME,
-        firstMessage: firstMessage || '',
+        firstMessage: conversation ? extractFirstUserText(conversation) : firstMessage || '',
         ...lastMessageField(
           active
             ? lastMessageFromMessages(active.session.messages)
             : this.lastMessages.get(session),
         ),
-        messageCount: active
-          ? active.session.messages.filter((message) =>
-              ['user', 'assistant'].includes(message.role),
-            ).length
-          : session.messageCount,
+        messageCount: conversation?.length ?? session.messageCount,
         model: contextModel,
         thinkingLevel:
           active?.session.thinkingLevel ||
@@ -490,15 +538,14 @@ export class SessionLifecycle {
     const persistedIds = new Set(result.map((session) => session.id))
     for (const [id, value] of this.sessions) {
       if (persistedIds.has(id) || (wanted && !wanted.has(id))) continue
+      const conversation = catalogConversation(value.session.messages, value.session.sessionManager)
       result.unshift(
         sessionValue(id, {
           id,
           name: value.name || DEFAULT_SESSION_NAME,
-          firstMessage: '',
+          firstMessage: extractFirstUserText(conversation),
           ...lastMessageField(lastMessageFromMessages(value.session.messages)),
-          messageCount: value.session.messages.filter((message) =>
-            ['user', 'assistant'].includes(message.role),
-          ).length,
+          messageCount: conversation.length,
           model: value.session.model
             ? `${value.session.model.provider}/${value.session.model.id}`
             : defaultModel,
@@ -1106,14 +1153,13 @@ export class SessionLifecycle {
     let derivedMessages = []
     let derivedInfoOk = true
     try {
-      derivedMessages = manager.buildSessionContext().messages || []
+      derivedMessages = catalogConversation(manager.buildSessionContext().messages || [], manager)
     } catch {
       // 上下文构造失败时回退到全量重扫，保证衍生会话仍可被列出。
       derivedInfoOk = false
       await this.listStoredSessions({ refresh: true })
     }
     if (derivedInfoOk) {
-      const firstUser = derivedMessages.find((message) => message?.role === 'user')
       this.upsertStoredSession({
         path: derivedPath,
         id: derivedId,
@@ -1122,10 +1168,8 @@ export class SessionLifecycle {
         parentSessionPath: sourcePath,
         created: new Date(now),
         modified: new Date(now),
-        messageCount: derivedMessages.filter((message) =>
-          ['user', 'assistant'].includes(message?.role),
-        ).length,
-        firstMessage: firstUser ? String(firstUser.content || '') : '',
+        messageCount: derivedMessages.length,
+        firstMessage: extractFirstUserText(derivedMessages),
         allMessagesText: '',
       })
     }
@@ -1204,7 +1248,7 @@ export class SessionLifecycle {
     sessionMeta[id] = { ...(sessionMeta[id] || {}), name: title, manual: Boolean(manual) }
     await this.saveSessionMeta()
     // 列表与查找共享长驻快照；同步更新单条，避免刷新后旧标题回流或全量重扫历史。
-    const cached = this.getRuntimeState().storedSessionsCache?.find((session) => session.id === id)
+    const cached = this.cachedStoredSession(id)
     if (cached) this.upsertStoredSession({ ...cached, name: title, modified: new Date(modified) })
     this.invalidateProjection(id, { transcript: false, activity: true, usage: false })
     return { id, name: title, manual: Boolean(manual) }
@@ -1403,6 +1447,7 @@ export class SessionLifecycle {
       pending.cwd = cwd
       pending.modified = new Date().toISOString()
       sessionMeta[id] = { ...(sessionMeta[id] || {}), cwd }
+      this.syncStoredSessionSnapshot(id, pending)
       await this.saveSessionMeta()
       this.invalidateProjection(id, { transcript: false, activity: true, usage: false })
       return { id, cwd }
@@ -1433,6 +1478,8 @@ export class SessionLifecycle {
       : SessionManager.create(this.cwd, this.sessionDir, { id })
     const next = await this.createSessionRuntime(manager, name)
     if (!info?.path) next.session.setSessionName(name)
+    next.modified = new Date().toISOString()
+    this.syncStoredSessionSnapshot(id, next)
     if (
       previousModel &&
       (!next.session.model ||
@@ -1475,24 +1522,7 @@ export class SessionLifecycle {
         if (this.pendingSessions.get(id) === pending) this.pendingSessions.delete(id)
         value.created = pending.created
         value.modified = pending.modified
-        // 第一次 prompt 已将会话写盘；把最新信息增量插入存储会话缓存，使该
-        // 会话在常驻运行时被回收（闲置清扫/强制中断）后仍可被列出与查找，
-        // 无需全量重扫所有会话文件。
-        const messages = value.session?.messages || []
-        const firstUser = messages.find((message) => message?.role === 'user')
-        this.upsertStoredSession({
-          path: pending.manager.getSessionFile() || value.session?.sessionFile,
-          id,
-          cwd: value.cwd,
-          name: value.name,
-          parentSessionPath: undefined,
-          created: new Date(value.created),
-          modified: new Date(value.modified),
-          messageCount: messages.filter((message) => ['user', 'assistant'].includes(message?.role))
-            .length,
-          firstMessage: firstUser ? String(firstUser.content || '') : '',
-          allMessagesText: '',
-        })
+        this.syncStoredSessionSnapshot(id, value)
         return value
       } catch (error) {
         if (!signal) this.pendingSessions.set(id, pending)
@@ -1581,7 +1611,10 @@ export class SessionLifecycle {
     const active = this.sessions.get(id)
     const pending = this.pendingSessions.get(id)
     this.pendingSessions.delete(id)
-    let sessionFile = active?.session.sessionFile
+    let sessionFile =
+      active?.session.sessionFile ||
+      pending?.manager?.getSessionFile?.() ||
+      this.cachedStoredSession(id)?.path
     if (active) {
       if (this.sessionRunIsActive(id, active)) {
         // Pi 的 abort 等会话 idle，Provider 流失联时可能永不结束（见 abortSession）：最多等一小会儿，
@@ -1617,29 +1650,25 @@ export class SessionLifecycle {
         await this.saveUsageLedger()
       }
     }
-    if (!sessionFile) {
-      await removeMetadata()
-      const state = this.getRuntimeState()
-      if (state.storedSessionsCache) {
-        state.storedSessionsCache = state.storedSessionsCache.filter((session) => session.id !== id)
+    if (sessionFile) {
+      const root = resolve(this.sessionDir)
+      const target = resolve(sessionFile)
+      if (target !== root && !target.startsWith(`${root}${sep}`)) {
+        throw pisperError('forbidden', 'path', 'outside the session folder')
       }
-      return Boolean(active || pending)
+      try {
+        await unlink(target)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+      }
     }
-    const root = resolve(this.sessionDir)
-    const target = resolve(sessionFile)
-    if (target !== root && !target.startsWith(`${root}${sep}`)) {
-      throw pisperError('forbidden', 'path', 'outside the session folder')
-    }
-    try {
-      await unlink(target)
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error
-    }
-    await removeMetadata()
     const state = this.getRuntimeState()
+    state.storedSessionsDeletes?.add(id)
+    state.storedSessionsUpserts?.delete(id)
     if (state.storedSessionsCache) {
       state.storedSessionsCache = state.storedSessionsCache.filter((session) => session.id !== id)
     }
-    return true
+    await removeMetadata()
+    return Boolean(sessionFile || active || pending)
   }
 }

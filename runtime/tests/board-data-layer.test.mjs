@@ -896,6 +896,14 @@ test('the chat catalog mirrors the authoritative cache instead of owning a secon
     current.map((session) => (session.id === 'b' ? { ...session, streaming: true } : session)),
   )
   assert.equal(queryClient.getQueryData(BOARD_SESSIONS_QUERY_KEY).sessions[1].streaming, true)
+
+  // 恢复期间镜像可能落后于看板。接收刚创建的会话时仍要保留权威目录中的其他会话。
+  catalog.sessionsRef.current = [{ id: 'stale' }]
+  catalog.adoptCreatedSession({ id: 'created' })
+  assert.deepEqual(
+    [...queryClient.getQueryData(BOARD_SESSIONS_QUERY_KEY).sessions.map((s) => s.id)],
+    ['created', 'a', 'b'],
+  )
 })
 
 test('foreground recovery keeps the catalog when the runtime briefly reports no sessions', async () => {
@@ -922,6 +930,7 @@ test('foreground recovery keeps the catalog when the runtime briefly reports no 
   // 随后的轮询仍是空目录时，短暂窗口内镜像不被清空。
   queryClient.setQueryData(BOARD_SESSIONS_QUERY_KEY, { sessions: [] })
   assert.deepEqual(ids(), ['keep'])
+  assert.deepEqual(queryClient.getQueryData(BOARD_SESSIONS_QUERY_KEY).sessions, [])
   // 普通刷新不保留空目录。
   await catalog.refreshSessions()
   assert.deepEqual(ids(), [])
@@ -1040,6 +1049,7 @@ test('preparing a new task creates and configures the session but never sends th
     launchRequest({ model: 'anthropic/claude-x', executionMode: 'workspace-write' }),
   )
   assert.equal(prepared.session.id, 'fresh')
+  assert.deepEqual(queryClient.getQueryData(BOARD_SESSIONS_QUERY_KEY).sessions, [prepared.session])
   assert.equal(prepared.session.model, 'anthropic/claude-x')
   assert.equal(prepared.session.executionMode, 'workspace-write')
   // 第一条消息由会话页自己发送并持有运行流：这里不碰 /api/chat。

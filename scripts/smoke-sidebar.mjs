@@ -177,7 +177,7 @@ async function geometry(page, label) {
     const sidebar = document.querySelector('[data-shell-sidebar]')?.getBoundingClientRect()
     const covered = [
       ...document.querySelectorAll(
-        '[data-shell-sidebar] [data-sidebar-entry], [data-shell-sidebar] [data-sidebar-row], [data-shell-sidebar] [data-rail-count], [data-shell-sidebar] [data-sidebar-filter], [data-shell-sidebar] [data-settings-section], [data-shell-sidebar] [data-settings-back], [data-shell-sidebar] [data-sidebar-fleet-line]',
+        '[data-shell-sidebar] [data-sidebar-entry], [data-shell-sidebar] [data-sidebar-row], [data-shell-sidebar] [data-rail-count], [data-shell-sidebar] [data-sidebar-history], [data-shell-sidebar] [data-sidebar-filter], [data-shell-sidebar] [data-settings-section], [data-shell-sidebar] [data-settings-back], [data-shell-sidebar] [data-sidebar-fleet-line]',
       ),
     ]
       .filter((element) => {
@@ -271,13 +271,13 @@ try {
         (theme) => document.documentElement.dataset.theme === theme,
         colorScheme,
       )
-      await page.locator('[data-sidebar-group="recent"] [data-sidebar-row]').first().waitFor()
+      await page.locator('[data-sidebar-group="projects"] [data-sidebar-row]').first().waitFor()
       await settle(page)
       const expanded = await geometry(page, `${label} expanded`)
       assert.equal(expanded.sidebar, 268, `${label}: the sidebar stays expanded at 268px`)
       await page.screenshot({ path: join(output, `sidebar-${width}-${colorScheme}-expanded.png`) })
 
-      // 1x 状态图形：运行中（非当前行）的转圈与需要你的圆点形状分得开；“最近”只有标题，不画状态图形。
+      // 1x 状态图形：运行中（非当前行）的转圈与需要你的圆点形状分得开；项目内保留轻量状态标记。
       const glyph = (group, kind) =>
         page
           .locator(
@@ -295,10 +295,42 @@ try {
       })
       assert.equal(run.width, 16, `${label}: glyphs render at 16px in a 1x screenshot`)
       assert.ok(overlap < 0.5, `${label}: the running arc and the needs-you dot differ in shape`)
-      assert.equal(
-        await page.locator('[data-sidebar-group="recent"] [data-status-glyph]:visible').count(),
-        0,
-        `${label}: recent chats are title-only rows`,
+      await page
+        .locator('[data-sidebar-group="projects"] [data-status-glyph="run"]:visible')
+        .first()
+        .waitFor()
+      assert.equal(await page.locator('[data-sidebar-group="recent"]').count(), 0)
+      await page.getByRole('radio', { name: '最近', exact: true }).click()
+      await page.locator('[data-sidebar-group="recent"] [data-sidebar-row]').first().waitFor()
+      assert.equal(await page.locator('[data-sidebar-group="projects"]').count(), 0)
+      await page
+        .locator('[data-sidebar-group="recent"] [data-status-glyph="run"]:visible')
+        .first()
+        .waitFor()
+
+      await page.getByRole('button', { name: '筛选标题、项目名或路径' }).click()
+      const filter = page.locator('[data-sidebar-query]')
+      await filter.fill('billing-service')
+      await page.locator('[data-sidebar-group="recent"] [data-sidebar-row="fx-critical"]').waitFor()
+      await page.getByRole('radio', { name: '按项目', exact: true }).click()
+      assert.equal(await filter.inputValue(), 'billing-service')
+      await page
+        .locator('[data-sidebar-group="projects"] [data-sidebar-row="fx-critical"]')
+        .waitFor()
+      await filter.press('Escape')
+      await page.locator('[data-sidebar-group="projects"]').waitFor()
+      const historyLink = page.locator('[data-sidebar-history]')
+      const beforeScroll = await historyLink.boundingBox()
+      assert.ok(
+        beforeScroll && beforeScroll.y >= 0 && beforeScroll.y + beforeScroll.height <= height,
+      )
+      await page.locator('[data-sidebar-scroll]').evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+      })
+      assert.deepEqual(
+        await historyLink.boundingBox(),
+        beforeScroll,
+        'history stays fixed while chats scroll',
       )
 
       // 收起：60px 窄轨，四个入口 + 两个计数 + 设置，右上 144px 仍空着。
@@ -327,7 +359,7 @@ try {
   }
   report.checks.push(
     '1440x900 and 1080x680, light and dark, simulated Windows custom title bar: the sidebar is 268px expanded and 60px collapsed (⌘B both ways), no horizontal scroll, nothing interactive in the top-right 144px, sidebar entries / rows / rail counts neither clipped nor covered',
-    '1x screenshots of real sidebar rows: the 16px running arc and the needs-you dot differ in shape (mask overlap < 0.5), and recent chats are title-only rows without status glyphs, in light and dark (the queued ring is compared in smoke-replica-shell until sessionQueue ships)',
+    '1x screenshots of real sidebar rows: the 16px running arc and the needs-you dot differ in shape (mask overlap < 0.5), and recent chats carry project and time labels without status glyphs, in light and dark (the queued ring is compared in smoke-replica-shell until sessionQueue ships)',
   )
 
   // 2. 读屏名称、快捷处理（悬停 → 允许一次）、新增需要你的 polite 播报（展开与收起都播）、窄轨计数筛选。

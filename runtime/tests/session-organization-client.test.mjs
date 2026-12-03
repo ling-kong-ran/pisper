@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { sessionOrganizationUpdateFromEvent } from '../../src/features/chat/events.ts'
 import { parseSessionOrganization } from '../../src/features/chat/session-organization-api.ts'
 import { applySessionOrganizationUpdate } from '../../src/features/chat/session-list.ts'
 import { parseSessionChangeSummary } from '../../src/features/chat/session-change-summary-api.ts'
@@ -47,5 +48,21 @@ test('client never displays ambiguous session change counts as exact', () => {
       unknownFiles: 1,
       capped: false,
     }),
+  )
+})
+
+test('question attention survives both the organization response and its event', () => {
+  const detail = {
+    id: 'waiting',
+    pinned: false,
+    archived: false,
+    unread: false,
+    needsAttention: true,
+    attentionReason: 'question',
+  }
+  assert.deepEqual(parseSessionOrganization(detail), detail)
+  assert.deepEqual(
+    sessionOrganizationUpdateFromEvent(new CustomEvent('update', { detail })),
+    detail,
   )
 })

@@ -12,7 +12,9 @@ export type SidebarPreference = {
   collapsed: boolean
   // “今天完成”分组折叠（规格 2.1：今天完成可折叠；需要你永不折叠）。
   doneCollapsed: boolean
-  // “最近”里收起的工作区（sessionWorkspaceKey）；默认都展开。
+  viewMode: 'projects' | 'recent'
+  // 用户明确选择的项目优先于默认折叠策略。
+  openedWorkspaces: string[]
   collapsedWorkspaces: string[]
 }
 
@@ -23,6 +25,8 @@ const WORKSPACE_KEY_MAX_LENGTH = 4096
 export const DEFAULT_SIDEBAR_PREFERENCE: Readonly<SidebarPreference> = Object.freeze({
   collapsed: false,
   doneCollapsed: false,
+  viewMode: 'projects',
+  openedWorkspaces: [],
   collapsedWorkspaces: [],
 })
 
@@ -40,37 +44,35 @@ function workspaceKeys(value: unknown): string[] {
 
 // 存储内容按不可信输入解析：坏 JSON、错类型、未知字段一律回到默认值，永不抛错。
 export function parseSidebarPreference(raw: unknown): SidebarPreference {
-  let value: unknown = raw
-  if (typeof raw === 'string') {
-    try {
-      value = JSON.parse(raw)
-    } catch {
-      return { ...DEFAULT_SIDEBAR_PREFERENCE }
+  const defaults = { ...DEFAULT_SIDEBAR_PREFERENCE, openedWorkspaces: [], collapsedWorkspaces: [] }
+  try {
+    const value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults
+    const source = value as Record<string, unknown>
+    const collapsedWorkspaces = workspaceKeys(source.collapsedWorkspaces)
+    return {
+      collapsed: source.collapsed === true,
+      doneCollapsed: source.doneCollapsed === true,
+      viewMode: source.viewMode === 'recent' ? 'recent' : 'projects',
+      collapsedWorkspaces,
+      openedWorkspaces: workspaceKeys(source.openedWorkspaces).filter(
+        (key) => !collapsedWorkspaces.includes(key),
+      ),
     }
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    return { ...DEFAULT_SIDEBAR_PREFERENCE, collapsedWorkspaces: [] }
-  const source = value as Record<string, unknown>
-  return {
-    collapsed: source.collapsed === true,
-    doneCollapsed: source.doneCollapsed === true,
-    collapsedWorkspaces: workspaceKeys(source.collapsedWorkspaces),
+  } catch {
+    return defaults
   }
 }
 
 export function serializeSidebarPreference(preference: SidebarPreference) {
-  return JSON.stringify({
-    collapsed: preference.collapsed === true,
-    doneCollapsed: preference.doneCollapsed === true,
-    collapsedWorkspaces: workspaceKeys(preference.collapsedWorkspaces),
-  })
+  return JSON.stringify(parseSidebarPreference(preference))
 }
 
 function readPreference(): SidebarPreference {
   try {
     return parseSidebarPreference(pageStateStorage.getItem(STORAGE_KEYS.sidebar))
   } catch {
-    return { ...DEFAULT_SIDEBAR_PREFERENCE, collapsedWorkspaces: [] }
+    return parseSidebarPreference(null)
   }
 }
 
@@ -93,6 +95,9 @@ type SidebarState = SidebarPreference & {
   drawerOpen: boolean
   // “最近”里点了“显示更多”的工作区：只在内存里，重新打开应用回到每组几条。
   expandedWorkspaces: string[]
+  recentExpanded: boolean
+  setViewMode: (viewMode: SidebarPreference['viewMode']) => void
+  setRecentExpanded: (recentExpanded: boolean) => void
   setCollapsed: (collapsed: boolean) => void
   toggleCollapsed: () => void
   setDoneCollapsed: (collapsed: boolean) => void
@@ -129,6 +134,9 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
     peeking: false,
     drawerOpen: false,
     expandedWorkspaces: [],
+    recentExpanded: false,
+    setViewMode: (viewMode) => save({ viewMode }),
+    setRecentExpanded: (recentExpanded) => set({ recentExpanded }),
     // 亲手收起或展开都结束临时展开，避免“收起”按钮按下去侧栏却还开着。
     setCollapsed: (collapsed) => applyCollapsed(collapsed),
     toggleCollapsed: () => applyCollapsed(!get().collapsed),
@@ -155,8 +163,12 @@ export const useSidebarStore = create<SidebarState>((set, get) => {
     },
     setDoneCollapsed: (doneCollapsed) => save({ doneCollapsed }),
     setWorkspaceCollapsed: (key, collapsed) => {
-      const rest = get().collapsedWorkspaces.filter((item) => item !== key)
-      save({ collapsedWorkspaces: collapsed ? [...rest, key] : rest })
+      const closed = get().collapsedWorkspaces.filter((item) => item !== key)
+      const opened = get().openedWorkspaces.filter((item) => item !== key)
+      save({
+        collapsedWorkspaces: collapsed ? workspaceKeys([...closed, key]) : closed,
+        openedWorkspaces: collapsed ? opened : workspaceKeys([...opened, key]),
+      })
     },
     setWorkspaceExpanded: (key, expanded) => {
       const rest = get().expandedWorkspaces.filter((item) => item !== key)
@@ -176,8 +188,8 @@ if (typeof window !== 'undefined') {
     useSidebarStore.setState((state) =>
       state.routeRail || state.narrowRail
         ? {
-            doneCollapsed: preference.doneCollapsed,
-            collapsedWorkspaces: preference.collapsedWorkspaces,
+            ...preference,
+            collapsed: state.collapsed,
             preferenceCollapsed: preference.collapsed,
           }
         : { ...preference, preferenceCollapsed: preference.collapsed },

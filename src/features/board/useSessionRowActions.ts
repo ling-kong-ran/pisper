@@ -3,7 +3,7 @@
 // 动作经 useBoardActions 走看板 store 的乐观更新，不直接调用接口；菜单的样子在 SessionRowMenu。
 import { useCallback, useMemo, useRef } from 'react'
 import type { Notify } from '@/app/route-context'
-import { sessionPath } from '@/app/routes'
+import { sessionShareHref } from '@/app/routes'
 import { forgetLastSession } from '@/app/session-home'
 import { useI18n } from '@/app/use-i18n'
 import type { PromptDialogOptions } from '@/hooks/useAppDialog'
@@ -23,13 +23,7 @@ export type SessionRowActions = {
   report: (result: BoardActionResult) => void
 }
 
-// 复制会话链接：沿用当前地址的协议、主机与路由形式（哈希路由时链接也带 #）。
-export function sessionShareHref(id: string) {
-  const { origin, pathname, search, hash } = window.location
-  return hash.startsWith('#/')
-    ? `${origin}${pathname}${search}#${sessionPath(id)}`
-    : `${origin}${sessionPath(id)}`
-}
+export { sessionShareHref }
 
 export function useSessionRowActions({
   notify,
@@ -97,7 +91,17 @@ export function useSessionRowActions({
             report(result)
             return
           }
-          notify(t('board:action.archived', { title: row.title }))
+          notify(t('board:action.archived', { title: row.title }), 'success', {
+            action: {
+              label: t('board:action.undo'),
+              onAction: () => {
+                void actionsRef.current.archive(row.id, false).then((restored) => {
+                  if (restored.ok) notify(t('board:action.restored', { title: row.title }))
+                  else report(restored)
+                })
+              },
+            },
+          })
           // 归档的是“上次停留的会话”时清掉记录，主页随后显示新任务草稿，不再落回它。
           forgetLastSession(row.id)
           onArchived?.(row.id)

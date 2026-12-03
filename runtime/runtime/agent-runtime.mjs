@@ -20,7 +20,7 @@ import {
   createSessionWithTransientStreamRetry,
   installTransientStreamRetry,
 } from './stream-retry.mjs'
-import { upsertStoredSessionCache } from './stored-session-cache.mjs'
+import { mergeStoredSessionScan, upsertStoredSessionCache } from './stored-session-cache.mjs'
 export { createSessionWithTransientStreamRetry, installTransientStreamRetry }
 import {
   capturePromptCacheShape,
@@ -898,6 +898,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       'maxSessionHistoryCacheEstimatedBytes',
       'sessionRuntimeVersion',
       'storedSessionsCache',
+      'storedSessionsUpserts',
+      'storedSessionsDeletes',
     ]) {
       Object.defineProperty(this.lifecycleState, property, {
         enumerable: true,
@@ -1267,25 +1269,20 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
 
   // 列出磁盘上的全部会话：带缓存与并发去重（同一次扫描只跑一遍）。
   listStoredSessions({ refresh = false } = {}) {
-    if (refresh) {
-      this.storedSessionsCache = null
-      this.storedSessionsPromise = null
-    }
-    if (!refresh && this.storedSessionsCache) return Promise.resolve(this.storedSessionsCache)
     if (this.storedSessionsPromise) return this.storedSessionsPromise
-    // 扫描期间登记的会话（新建、物化、改名）：扫描可能在它们落盘前就读过目录，
-    // 结果回来后补进去，否则会话只在内存里还有运行时时可见，运行时一释放就从列表消失。
-    const upserts = new Map()
-    this.storedSessionsUpserts = upserts
+    if (!refresh && this.storedSessionsCache) return Promise.resolve(this.storedSessionsCache)
+    // 扫描可能已读过正在变更的文件。合并首次读取前和扫描期间的写入，删除优先。
+    const upserts = (this.storedSessionsUpserts ??= new Map())
+    const deletes = (this.storedSessionsDeletes = new Set())
     const scan = SessionManager.listAll(this.sessionDir)
       .then((sessions) => {
-        for (const info of upserts.values()) upsertStoredSessionCache(sessions, info)
-        if (this.storedSessionsPromise === scan) this.storedSessionsCache = sessions
-        return sessions
+        this.storedSessionsCache = mergeStoredSessionScan(sessions, upserts, deletes)
+        return this.storedSessionsCache
       })
       .finally(() => {
-        if (this.storedSessionsPromise === scan) this.storedSessionsPromise = null
-        if (this.storedSessionsUpserts === upserts) this.storedSessionsUpserts = null
+        this.storedSessionsPromise = null
+        this.storedSessionsDeletes = null
+        if (this.storedSessionsCache) this.storedSessionsUpserts = null
       })
     this.storedSessionsPromise = scan
     return scan
@@ -1293,6 +1290,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
 
   upsertStoredSession(info) {
     // 只做增量插入，避免新建/物化单个会话时全量重扫所有会话文件。
+    if (this.storedSessionsDeletes?.has(info.id)) return
+    if (!this.storedSessionsCache) this.storedSessionsUpserts ??= new Map()
     upsertStoredSessionCache(this.storedSessionsCache, info)
     this.storedSessionsUpserts?.set(info.id, info)
   }
@@ -1475,6 +1474,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
 
   async markSessionTitle(id, name, manual) {
     this.sessionMeta[id] = { ...(this.sessionMeta[id] || {}), name, manual: Boolean(manual) }
+    this.sessionLifecycle.syncStoredSessionSnapshot(id, this.sessions.get(id))
     await this.saveSessionMeta()
   }
 
@@ -2457,15 +2457,20 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     // 插队（立即发送）：只打断当前这一步，不结束整轮运行。
     installStepInterrupt(session)
     const now = new Date().toISOString()
-    // 会话运行时值：缓存会话快照，供后续消息/查询直接使用，避免重复装配。
+    // 恢复旧会话沿用原时间；仅查看历史不会产生新的会话活动。
+    const cached = this.sessionLifecycle.cachedStoredSession(runtimeSessionId)
     const value = {
       session,
       conversationOnly,
       modelFallbackMessage,
       ...(blockedModel ? { blockedModel } : {}),
-      name: name || sessionManager.getSessionName() || DEFAULT_SESSION_NAME,
-      created: now,
-      modified: now,
+      name:
+        name ||
+        this.sessionMeta[runtimeSessionId]?.name ||
+        sessionManager.getSessionName() ||
+        DEFAULT_SESSION_NAME,
+      created: cached?.created.toISOString() || now,
+      modified: cached?.modified.toISOString() || now,
       cwd: effectiveCwd,
       baseToolNames,
       enabledTools,
@@ -2513,6 +2518,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       runtime: promptCacheRuntime(session),
     })
     this.sessions.set(session.sessionId, value)
+    this.sessionLifecycle.syncStoredSessionSnapshot(session.sessionId, value)
     this.streamProjection.invalidate(session.sessionId)
     this.evictIdleSessionRuntimes(session.sessionId)
     return value
@@ -3068,6 +3074,9 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       live.streaming = false
       live.finishedAt = finishedAt
       live.lastActivityAt = finishedAt
+      value.modified = finishedAt
+      if (this.sessions.get(session.sessionId) === value)
+        this.sessionLifecycle.syncStoredSessionSnapshot(session.sessionId, value)
       completionWrite = this.sessionLifecycle.recordSessionCompletion(
         session.sessionId,
         Boolean(error),

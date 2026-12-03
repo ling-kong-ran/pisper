@@ -147,7 +147,7 @@ function timestamp(value: string | null | undefined) {
 }
 
 // 标题：会话名优先；没有会话名时退回首条消息的首句。
-export function boardSessionTitle(session: SessionSummary) {
+export function boardSessionTitle(session: Pick<SessionSummary, 'name' | 'firstMessage'>) {
   const name = typeof session.name === 'string' ? session.name.trim() : ''
   if (name) return truncateCodePoints(name, MAX_TITLE_CHARS)
   const first = typeof session.firstMessage === 'string' ? session.firstMessage.trim() : ''

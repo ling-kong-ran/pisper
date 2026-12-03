@@ -892,6 +892,16 @@ async function verifyPhoneShell(boardSessions) {
   await drawer
     .locator('[data-sidebar-item="fx-standard"] [data-sidebar-drawer-actions]')
     .waitFor({ timeout: 20000 })
+  const sessionMenu = drawer.locator(
+    '[data-sidebar-group="attention"] [data-sidebar-item="fx-standard"] button[aria-haspopup="menu"]',
+  )
+  const menuTarget = await sessionMenu.boundingBox()
+  assert.ok(menuTarget && menuTarget.width >= 44 && menuTarget.height >= 44)
+  await sessionMenu.click()
+  await page.getByRole('menuitem', { name: '重命名' }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByRole('menu', { includeHidden: true }).waitFor({ state: 'detached' })
+  await drawer.waitFor()
   const drawerFacts = await drawer.evaluate((panel) => {
     const height = (node) => Math.round(node.getBoundingClientRect().height)
     return {
@@ -1721,7 +1731,7 @@ async function verifyTablet(boardSessions) {
   await page.screenshot({ path: join(output, 'tablet-board.png') })
   await page.goto(app.url + `/#/board/${BOARD_SESSION_ID}`)
   const currentRow = page.locator(
-    `[data-sidebar-group="running"] [data-sidebar-row="${BOARD_SESSION_ID}"][aria-current="page"]`,
+    `[data-shell-sidebar] [data-sidebar-row="${BOARD_SESSION_ID}"][aria-current="page"]`,
   )
   await currentRow.waitFor({ timeout: 30000 })
   const workspaceMode = await page
@@ -1730,8 +1740,7 @@ async function verifyTablet(boardSessions) {
   assert.equal(workspaceMode, 'overlay', 'the tablet session inspector is always an overlay')
   assert.equal(await page.locator('[data-session-header="phone"]').count(), 0)
   assert.equal(await page.locator('[data-agent-strip], [data-lane-strip]').count(), 0)
-  // 触屏（pointer: coarse）：侧栏会话行与入口抬到 44px；悬停才出现的小号快捷处理与 ⋯ 不出现在触屏上
-  // （触屏没有悬停，26px 的键也达不到 44px），点行进会话处理，不会误触批准。
+  // 触屏每行保留一个 44px 菜单；悬停才出现的快捷批准不能占据触控区域。
   const touch = await page.evaluate(() => ({
     coarse: matchMedia('(pointer: coarse)').matches,
     rows: [...document.querySelectorAll('[data-shell-sidebar] [data-sidebar-row]')].map((row) =>
@@ -1740,9 +1749,17 @@ async function verifyTablet(boardSessions) {
     entries: [...document.querySelectorAll('[data-shell-sidebar] [data-sidebar-entry]')].map(
       (entry) => Math.round(entry.getBoundingClientRect().height),
     ),
-    quickButtons: [...document.querySelectorAll('[data-sidebar-item] button')].filter(
-      (button) => button.getBoundingClientRect().width > 0,
-    ).length,
+    quickButtons: [
+      ...document.querySelectorAll('[data-sidebar-item] button:not([aria-haspopup="menu"])'),
+    ].filter((button) => button.getBoundingClientRect().width > 0).length,
+    menus: [
+      ...document.querySelectorAll(
+        '[data-shell-sidebar] [data-sidebar-item] button[aria-haspopup="menu"]',
+      ),
+    ].map((button) => {
+      const { width, height } = button.getBoundingClientRect()
+      return Math.min(width, height)
+    }),
     horizontalScroll: document.documentElement.scrollWidth > window.innerWidth + 1,
   }))
   assert.equal(touch.coarse, true)
@@ -1756,6 +1773,11 @@ async function verifyTablet(boardSessions) {
     `touch entries ≥ 44 ${JSON.stringify(touch)}`,
   )
   assert.equal(touch.quickButtons, 0, 'no hover-only quick actions on touch')
+  assert.equal(touch.menus.length, touch.rows.length)
+  assert.ok(
+    touch.menus.every((size) => size >= 44),
+    'each touch row has a reachable menu',
+  )
   assert.equal(touch.horizontalScroll, false)
   const inspector = page.locator('[data-session-inspector]')
   if (!(await inspector.count())) await page.locator('[data-inspector-toggle]').click()

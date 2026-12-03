@@ -461,7 +461,7 @@ try {
     body: JSON.stringify({ pinned: true }),
   })
   assert.ok(pinned.ok, `pin the session: ${pinned.status}`)
-  const sessionRow = page.locator(`[data-sidebar-group="recent"] [data-sidebar-row="${id}"]`)
+  const sessionRow = page.locator(`[data-sidebar-group="projects"] [data-sidebar-row="${id}"]`)
   await sessionRow.waitFor({ timeout: 15000 })
   assert.equal(await sessionRow.getAttribute('aria-current'), 'page')
   assert.equal(await sessionRow.getAttribute('href'), `#/board/${encodeURIComponent(id)}`)

@@ -384,6 +384,7 @@ test('chat orchestration keeps lifecycle owners independent from its page', asyn
     ].map((path) => readFile(resolve(root, path), 'utf8')),
   )
   // 原行数门槛改由这里的编排约束和 frontend-boundaries 中的真实依赖检查保护。
+  assert.doesNotMatch(chatPage, /\bopened\s*:\s*true\b/)
   assert.match(chatPage, /useSessionCatalog/)
   assert.match(chatPage, /useSessionSelection/)
   assert.match(chatPage, /useLiveSessionSync/)

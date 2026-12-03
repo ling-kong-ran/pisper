@@ -11,8 +11,15 @@ type CatalogSession = { id: string; cwd?: string; projectless?: boolean; project
 
 // 全部项目，按记住的顺序排好、带显示名；count 是完整目录里的会话数（含归档），0 表示只是登记过。
 export function useCatalogProjects(): ManagedProject[] {
-  const { t } = useI18n()
   const catalog = useSessionListQuery<{ sessions: CatalogSession[] }>()
+  return useCatalogProjectsFromQuery(catalog)
+}
+
+// 已订阅目录的页面直接传入快照，避免仅为项目名额外启动看板同步。
+export function useCatalogProjectsFromQuery(catalog: {
+  data?: { sessions?: readonly CatalogSession[] }
+}): ManagedProject[] {
+  const { t } = useI18n()
   const order = useWorkspaceOrderStore((state) => state.order)
   const names = useWorkspaceOrderStore((state) => state.names)
   const registered = useRegisteredProjectsStore((state) => state.projects)

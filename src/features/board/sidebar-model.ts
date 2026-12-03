@@ -105,6 +105,8 @@ export type SidebarDoneRow = SidebarRowBase & {
 // 侧栏“最近”里的会话（sidebar-recents）：包括状态组里也能找到的未归档会话。
 export type SidebarRecentRow = SidebarRowBase & {
   group: 'recent'
+  workspaceKey: string
+  cwd: string
   botSession: boolean
   // 最近一次修改；界面显示“14:05”（今天）或“11/2”。
   at: number | null

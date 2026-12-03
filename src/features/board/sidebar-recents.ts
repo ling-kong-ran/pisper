@@ -1,5 +1,6 @@
 // “最近”跨项目按最后活动排列；项目使用保存的顺序，组内置顶在前。
 // 两种视图共享同一行数据，收起项目只影响项目视图。
+import { matchesSessionTokens, sessionSearchTokens } from '@/features/chat/session-search'
 import type { SessionSummary } from '@/types/chat'
 import {
   orderWorkspaceGroups,
@@ -12,7 +13,8 @@ import { boardStatusGlyph } from './card-presentation'
 import type { SidebarRecentRow } from './sidebar-model'
 
 // 每组默认显示的条数；当前打开的会话不受这个限制。项目本身不设个数上限。
-export const SIDEBAR_RECENT_LIMIT = 5
+export const SIDEBAR_RECENT_LIMIT = 6
+export const SIDEBAR_FLAT_RECENT_LIMIT = 15
 
 type RecentSession = Pick<
   SessionSummary,
@@ -58,13 +60,28 @@ function modifiedAt(session: RecentSession) {
   return Number.isFinite(value) ? value : null
 }
 
+// 目录可能在同步期间包含重复项。分组与固定入口用同一套未归档计数规则。
+export function activeSidebarSessions(sessions: readonly RecentSession[]) {
+  const seen = new Set<string>()
+  return sessions.filter((session) => {
+    if (!session || typeof session.id !== 'string' || !session.id || seen.has(session.id))
+      return false
+    seen.add(session.id)
+    return session.archived !== true
+  })
+}
+
 export function buildSidebarRecents(
   sessions: readonly RecentSession[],
   {
     items,
     currentId,
     collapsed = new Set(),
+    opened = new Set(),
     expanded = new Set(),
+    recentExpanded = false,
+    query = '',
+    projectLabels,
     limit = SIDEBAR_RECENT_LIMIT,
     order = [],
     registered = [],
@@ -74,29 +91,46 @@ export function buildSidebarRecents(
     currentId: string
     // 收起的工作区、点了“显示更多”的工作区（sessionWorkspaceKey）。
     collapsed?: ReadonlySet<string>
+    opened?: ReadonlySet<string>
     expanded?: ReadonlySet<string>
+    recentExpanded?: boolean
+    query?: string
+    projectLabels?: ReadonlyMap<string, string>
     limit?: number
     // 用户保存的项目顺序（workspace-order-store 的 order，键是 workspaceKey）。
     order?: readonly string[]
     // 登记的项目目录（registered-projects）。还没有会话的也会列出。
     registered?: readonly string[]
   },
-): { groups: SidebarRecentGroup[]; rows: SidebarRecentRow[]; recentRows: SidebarRecentRow[] } {
+) {
   const cards = new Map(items.map((item) => [item.id, item]))
-  const seen = new Set<string>()
+  const active = activeSidebarSessions(sessions)
+  const term = query.trim().toLowerCase()
+  const tokens = sessionSearchTokens(query)
+  const matchingChats = new Set<string>()
   const byWorkspace = new Map<string, { key: string; cwd: string; rows: SidebarRecentRow[] }>()
-  for (const session of sessions) {
-    if (!session || typeof session.id !== 'string' || !session.id || seen.has(session.id)) continue
-    seen.add(session.id)
-    if (session.archived === true) continue
+  for (const session of active) {
     const card = cards.get(session.id)
     const key = sessionWorkspaceKey(session)
     const workspace = byWorkspace.get(key) ?? { key, cwd: sessionWorkspaceCwd(session), rows: [] }
+    const title = boardSessionTitle(session)
+    // 标题显示会截断，搜索仍能找到末尾的词；Bot 的工作目录和所属项目目录都可匹配。
+    if (
+      term &&
+      matchesSessionTokens(
+        session,
+        tokens,
+        [title, workspace.cwd, projectLabels?.get(key)].join(' '),
+      )
+    )
+      matchingChats.add(session.id)
     workspace.rows.push({
       group: 'recent',
+      workspaceKey: key,
+      cwd: workspace.cwd,
       botSession: Boolean(session.botId),
       id: session.id,
-      title: boardSessionTitle(session as SessionSummary),
+      title,
       ...(card?.bot ? { bot: card.bot } : {}),
       status: card?.status ?? 'done',
       pinned: session.pinned === true,
@@ -107,10 +141,6 @@ export function buildSidebarRecents(
     })
     byWorkspace.set(key, workspace)
   }
-  const recentRows = [...byWorkspace.values()]
-    .flatMap((group) => group.rows)
-    .sort(byRecency)
-    .slice(0, limit)
   // 项目内置顶在前；跨项目的最近会话只看最后活动。
   const listed = [...byWorkspace.values()].map((workspace) => {
     workspace.rows.sort(
@@ -131,12 +161,33 @@ export function buildSidebarRecents(
     ),
     order,
   )
-  const groups = ordered.map((workspace): SidebarRecentGroup => {
-    const isCollapsed = collapsed.has(workspace.key)
-    const isExpanded = !isCollapsed && expanded.has(workspace.key)
+  const matching = ordered.flatMap((workspace) => {
+    if (
+      !term ||
+      [workspace.cwd, workspace.key, projectLabels?.get(workspace.key)].some((value) =>
+        value?.toLowerCase().includes(term),
+      )
+    )
+      return [workspace]
+    const rows = workspace.rows.filter((row) => matchingChats.has(row.id))
+    return rows.length ? [{ ...workspace, rows, count: rows.length }] : []
+  })
+  const recent = matching.flatMap((workspace) => workspace.rows).sort(byRecency)
+  const recentRows =
+    recentExpanded || term
+      ? recent
+      : recent.filter((row, index) => index < SIDEBAR_FLAT_RECENT_LIMIT || row.id === currentId)
+  const groups = matching.map((workspace, index): SidebarRecentGroup => {
+    const autoCollapse =
+      ordered.length > 3 &&
+      index >= 2 &&
+      !opened.has(workspace.key) &&
+      !workspace.rows.some((row) => row.id === currentId)
+    const isCollapsed = !term && (collapsed.has(workspace.key) || autoCollapse)
+    const isExpanded = !term && !isCollapsed && expanded.has(workspace.key)
     const rows = isCollapsed
       ? workspace.rows.filter((row) => row.id === currentId)
-      : isExpanded
+      : isExpanded || term
         ? workspace.rows
         : workspace.rows.filter((row, index) => index < limit || row.id === currentId)
     return {
@@ -150,6 +201,10 @@ export function buildSidebarRecents(
     }
   })
   return {
+    workspaceKeys: ordered.map((group) => group.key),
+    totalActive: active.length,
+    recentTotal: recent.length,
+    recentHidden: recent.length - recentRows.length,
     groups,
     rows: groups.flatMap((group) => group.rows),
     recentRows,

@@ -3,6 +3,7 @@
 export {
   SidebarCommands,
   SidebarFleetLine,
+  SidebarHistoryLink,
   SidebarRailCounts,
   SidebarSessions,
   type SidebarCommandsProps,

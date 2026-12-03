@@ -1,4 +1,4 @@
-// 侧栏依次列出状态、跨项目最近会话和按用户顺序排列的项目。
+// 状态区下面按用户偏好列出项目或跨项目最近会话。
 // 数据只读看板 store（useSidebarModel），与全部代理、手机标签栏同一个所有者，不新开轮询。
 // 会话行是带 href 的链接（新标签打开、复制链接照常可用），当前会话行带 aria-current="page"。
 // 需要你行悬停或聚焦 80ms 后，右侧时长换成快捷处理：普通批准“拒绝 D · 允许 A”，其余“打开 ↵”；
@@ -18,12 +18,16 @@ import {
   type ReactNode,
 } from 'react'
 import { useHref } from 'react-router-dom'
-import { Bot, ChevronRight, History, Pin } from 'lucide-react'
+import { Bot, ChevronRight, History, Pin, Plus, Search } from 'lucide-react'
 import type { BoardLane } from '@shared/session-board-status.mjs'
 import type { Notify } from '@/app/route-context'
 import { sessionPath } from '@/app/routes'
 import { useI18n } from '@/app/use-i18n'
 import { StatusGlyph } from '@/components/app/StatusGlyph'
+import { InlineEmptyState } from '@/components/app/PageState'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import type { PromptDialogOptions } from '@/hooks/useAppDialog'
 import { ariaKeyShortcuts } from '@/lib/shortcut-aria'
 import { matchesBoardShortcut } from '@/lib/shortcuts'
@@ -49,7 +53,13 @@ import {
   reasonText,
 } from './sidebar-presentation'
 import { requestOverviewFocus } from './overview-focus'
-import type { SidebarRecentGroup } from './sidebar-recents'
+import {
+  activeSidebarSessions,
+  SIDEBAR_FLAT_RECENT_LIMIT,
+  type SidebarRecentGroup,
+} from './sidebar-recents'
+import { launchChoiceForProject, useLaunchDefaultsStore } from './launch-defaults-store'
+import { useSessionListQuery } from './useSessionListQuery'
 import { useCatalogProjects } from './useCatalogProjects'
 import { collapseRow, motionAllowed, SIDEBAR_ROW_COLLAPSE_MS } from './row-motion'
 import { SessionRowMenu } from './SessionRowMenu'
@@ -82,7 +92,11 @@ function groupTitle(t: Translate, id: SidebarGroupId) {
 }
 
 function sidebarRows(root: ParentNode | null) {
-  return root ? [...root.querySelectorAll<HTMLElement>('[data-sidebar-row]')] : []
+  return root
+    ? [...root.querySelectorAll<HTMLElement>('[data-sidebar-row]')].filter(
+        (row) => !row.closest('[hidden]'),
+      )
+    : []
 }
 
 // 焦点目标可能还没画出来（临时展开刚触发、分组刚加载）：逐帧找，最多等 20 帧。
@@ -151,15 +165,15 @@ export function SidebarCommands({
     if (alerts.length) onAlertsRef.current?.(alerts)
   }, [items, isLoading])
   const recents = useSidebarRecents(items, sessions, renderedSessionId ?? '')
+  const viewMode = useSidebarStore((state) => state.viewMode)
   const modelRef = useRef(model)
   modelRef.current = model
-  // ⌥↑ / ⌥↓ 按看得见的顺序：状态组、最近会话、项目内可见会话，重复项按首次出现的位置导航。
+  // 窄轨与关闭的抽屉没有行节点，按当前视图的默认可见顺序切换。
   const visibleOrderRef = useRef<string[]>([])
   visibleOrderRef.current = [
     ...new Set([
       ...sidebarStatusGroups(model).flatMap((group) => group.rows.map((row) => row.id)),
-      ...recents.recentRows.map((row) => row.id),
-      ...recents.rows.map((row) => row.id),
+      ...(viewMode === 'recent' ? recents.recentRows : recents.rows).map((row) => row.id),
     ]),
   ]
   const propsRef = useRef({ resolveCurrentId, onOpenSession })
@@ -170,8 +184,13 @@ export function SidebarCommands({
       if (!command) return
       const current = modelRef.current
       if (command.kind === 'adjacent') {
+        // 展开态按实际行导航，包括搜索结果，并跳过正在退场的行。
+        const list = document.querySelector('[data-sidebar-groups]')
+        const order = list
+          ? [...new Set(sidebarRows(list).map((row) => row.dataset.sidebarRow!))]
+          : visibleOrderRef.current
         const next = adjacentSidebarSession(
-          visibleOrderRef.current,
+          order,
           propsRef.current.resolveCurrentId() || null,
           command.direction,
         )
@@ -401,7 +420,8 @@ export type SidebarSessionsProps = {
   onOpenSession: (sessionId: string) => void
   // 打开全部代理（运行中“还有 N 个 →”会先筛到运行中）。
   onOpenBoard: () => void
-  onOpenHistory: () => void
+  onSearchHistory: (query: string) => void
+  onNewTask?: () => void
   // 归档成功：归档的是当前会话时由外壳回到主页。
   onArchived: (sessionId: string) => void
   // 手机抽屉（规格 7.1）：没有悬停，普通批准的“拒绝 / 允许”常驻在行下面（44px），一步处理。
@@ -414,18 +434,35 @@ export function SidebarSessions({
   requestText,
   onOpenSession,
   onOpenBoard,
-  onOpenHistory,
+  onSearchHistory,
+  onNewTask,
   onArchived,
   drawer = false,
 }: SidebarSessionsProps) {
   const { t } = useI18n()
   const { model, items, sessions, isLoading, error, refetch } = useSidebarModel()
-  const recents = useSidebarRecents(items, sessions, currentId)
+  const [query, setQuery] = useState('')
+  const [filterOpen, setFilterOpen] = useState(false)
+  const filterButton = useRef<HTMLButtonElement>(null)
+  const filtering = Boolean(query.trim())
+  const viewMode = useSidebarStore((state) => state.viewMode)
+  const setViewMode = useSidebarStore((state) => state.setViewMode)
+  const recentExpanded = useSidebarStore((state) => state.recentExpanded)
+  const setRecentExpanded = useSidebarStore((state) => state.setRecentExpanded)
+  const showProjects = viewMode === 'projects'
   const projects = useCatalogProjects()
   const projectLabels = useMemo(
     () => new Map(projects.map((project) => [project.key, project.label])),
     [projects],
   )
+  const recents = useSidebarRecents(items, sessions, currentId, query, projectLabels)
+  const labelFor = (key: string, cwd: string) =>
+    projectLabels.get(key) || (cwd ? workspaceName(cwd) : t('board:filter.noProject'))
+  const closeFilter = () => {
+    setQuery('')
+    setFilterOpen(false)
+    filterButton.current?.focus()
+  }
   const setWorkspaceCollapsed = useSidebarStore((state) => state.setWorkspaceCollapsed)
   const setWorkspaceExpanded = useSidebarStore((state) => state.setWorkspaceExpanded)
   const actions = useBoardActions()
@@ -573,7 +610,7 @@ export function SidebarSessions({
     onKeyDown: onRowKeyDown,
     drawer,
   }
-  const renderRecentRow = (row: SidebarRecentGroup['rows'][number], showTime: boolean) => (
+  const renderRecentRow = (row: SidebarRecentGroup['rows'][number], showProject: boolean) => (
     <SidebarRowItem
       key={row.id}
       row={row}
@@ -581,7 +618,7 @@ export function SidebarSessions({
       current={row.id === currentId}
       hidden={false}
       fresh={false}
-      showTime={showTime}
+      projectLabel={showProject ? labelFor(row.workspaceKey, row.cwd) : undefined}
       {...rowProps}
     />
   )
@@ -598,67 +635,145 @@ export function SidebarSessions({
             {t('board:sidebar.retry')}
           </button>
         </div>
+      ) : statusGroups.every((group) => group.count === 0) ? (
+        <div className="flex h-7 items-center gap-3 px-2.5 text-xs text-content-muted">
+          {statusGroups.map((group) => (
+            <section
+              key={group.id}
+              data-sidebar-group={group.id}
+              aria-label={groupTitle(t, group.id)}
+              className="flex items-center gap-1"
+            >
+              {groupTitle(t, group.id)}{' '}
+              <span data-sidebar-count className="tabular-nums">
+                {group.count}
+              </span>
+            </section>
+          ))}
+        </div>
       ) : (
-        statusGroups.map((group) => (
-          <SidebarGroupSection
-            key={group.id}
-            group={group}
-            title={groupTitle(t, group.id)}
-            footer={
-              group.id === 'running' && group.hidden > 0 ? (
-                <MoreLink onClick={openRunning}>
-                  {t('board:sidebar.moreRunning', { count: group.hidden })}
-                </MoreLink>
-              ) : null
-            }
-          >
-            {group.rows.map((row) => (
-              <SidebarRowItem
-                key={row.id}
-                row={row}
-                href={hrefFor(row.id)}
-                current={row.id === currentId}
-                hidden={leaving.has(row.id)}
-                fresh={fresh.has(row.id)}
-                {...rowProps}
-              />
-            ))}
-          </SidebarGroupSection>
-        ))
+        statusGroups
+          .filter((group) => group.count > 0)
+          .map((group) => (
+            <SidebarGroupSection
+              key={group.id}
+              group={group}
+              title={groupTitle(t, group.id)}
+              footer={
+                group.id === 'running' && group.hidden > 0 ? (
+                  <MoreLink onClick={openRunning}>
+                    {t('board:sidebar.moreRunning', { count: group.hidden })}
+                  </MoreLink>
+                ) : null
+              }
+            >
+              {group.rows.map((row) => (
+                <SidebarRowItem
+                  key={row.id}
+                  row={row}
+                  href={hrefFor(row.id)}
+                  current={
+                    row.id === currentId &&
+                    !(showProjects ? recents.rows : recents.recentRows).some(
+                      (recent) => recent.id === row.id,
+                    )
+                  }
+                  hidden={leaving.has(row.id)}
+                  fresh={fresh.has(row.id)}
+                  {...rowProps}
+                />
+              ))}
+            </SidebarGroupSection>
+          ))
       )}
-      <section aria-labelledby="sidebar-group-recent" data-sidebar-group="recent">
-        <h2
-          id="sidebar-group-recent"
-          className="m-0 flex h-7 items-center px-2.5 text-xs font-medium text-content-muted"
+      <div className="flex min-w-0 items-center justify-between gap-1 px-1">
+        <SegmentedControl
+          size="sm"
+          aria-label={t('board:sidebar.view')}
+          value={showProjects ? 'projects' : 'recent'}
+          options={[
+            { value: 'projects', label: t('board:sidebar.byProject') },
+            { value: 'recent', label: t('board:sidebar.recent') },
+          ]}
+          onValueChange={setViewMode}
+        />
+        <Button
+          className="max-[650px]:size-11"
+          ref={filterButton}
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t('board:sidebar.filterChats')}
+          title={t('board:sidebar.filterChats')}
+          aria-expanded={filterOpen}
+          onClick={() => (filterOpen ? closeFilter() : setFilterOpen(true))}
         >
-          {t('board:sidebar.group.recent')}
-        </h2>
-        {recents.recentRows.length ? (
-          <ul className="m-0 flex list-none flex-col gap-px p-0">
-            {recents.recentRows.map((row) => renderRecentRow(row, true))}
-          </ul>
-        ) : (
-          <p className="px-2.5 text-xs leading-7 text-content-faint">
-            {t('board:sidebar.emptyRecent')}
-          </p>
-        )}
-      </section>
-      {recents.groups.length > 0 && (
-        <section aria-labelledby="sidebar-group-projects" data-sidebar-group="projects">
-          <h2
-            id="sidebar-group-projects"
-            className="m-0 flex h-7 items-center px-2.5 text-xs font-medium text-content-muted"
-          >
-            {t('board:sidebar.group.projects')}
-          </h2>
+          <Search />
+        </Button>
+      </div>
+      {filterOpen && (
+        <Input
+          className="max-[650px]:min-h-11 pointer-coarse:min-h-11"
+          data-sidebar-query
+          autoFocus
+          type="search"
+          aria-label={t('board:sidebar.filterChats')}
+          placeholder={t('board:sidebar.filterChats')}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              event.stopPropagation()
+              closeFilter()
+            }
+          }}
+        />
+      )}
+      {!showProjects ? (
+        <section aria-label={t('board:sidebar.group.recent')} data-sidebar-group="recent">
+          {recents.recentRows.length ? (
+            <ul className="m-0 flex list-none flex-col gap-px p-0">
+              {recents.recentRows.map((row) => renderRecentRow(row, true))}
+            </ul>
+          ) : (
+            <InlineEmptyState
+              compact
+              title={filtering ? t('board:sidebar.noMatches') : t('board:sidebar.emptyRecent')}
+            />
+          )}
+          {(recents.recentHidden > 0 ||
+            (recentExpanded && recents.recentTotal > SIDEBAR_FLAT_RECENT_LIMIT)) && (
+            <MoreLink plain onClick={() => setRecentExpanded(!recentExpanded)}>
+              {recentExpanded
+                ? t('board:sidebar.showFewer')
+                : t('board:sidebar.showMore', { count: recents.recentHidden })}
+            </MoreLink>
+          )}
+        </section>
+      ) : (
+        <section aria-label={t('board:sidebar.group.projects')} data-sidebar-group="projects">
+          {!recents.groups.length && (
+            <InlineEmptyState
+              compact
+              title={filtering ? t('board:sidebar.noMatches') : t('board:sidebar.emptyRecent')}
+            />
+          )}
           <div className="flex flex-col gap-1">
             {recents.groups.map((group) => (
               <SidebarWorkspaceGroup
                 key={group.key}
                 group={group}
-                label={
-                  projectLabels.get(group.key) ||
-                  (group.cwd ? workspaceName(group.cwd) : t('board:filter.noProject'))
+                label={labelFor(group.key, group.cwd)}
+                filtering={filtering}
+                onNewTask={
+                  group.cwd && onNewTask
+                    ? () => {
+                        useLaunchDefaultsStore
+                          .getState()
+                          .rememberLaunch(launchChoiceForProject(group.cwd))
+                        onNewTask()
+                      }
+                    : undefined
                 }
                 onCollapsedChange={(collapsed) => setWorkspaceCollapsed(group.key, collapsed)}
                 onExpandedChange={(expanded) => setWorkspaceExpanded(group.key, expanded)}
@@ -669,20 +784,36 @@ export function SidebarSessions({
           </div>
         </section>
       )}
-      <a
-        href={root.replace(/\/$/, '') + '/chat/history'}
-        className="flex h-8 items-center gap-2 rounded-[var(--r-md)] px-2.5 text-[13px] text-content-muted transition-colors duration-(--d-fast) hover:bg-surface-hover hover:text-content-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus pointer-coarse:h-11"
-        onClick={(event) => {
-          if (plainClick(event)) {
-            event.preventDefault()
-            onOpenHistory()
-          }
-        }}
-      >
-        <History className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-        {t('board:sidebar.allChats')}
-      </a>
+      {filtering && (
+        <MoreLink plain onClick={() => onSearchHistory(query.trim())}>
+          {t('board:sidebar.searchHistory')}
+        </MoreLink>
+      )}
     </div>
+  )
+}
+
+export function SidebarHistoryLink({ onOpenHistory }: { onOpenHistory: () => void }) {
+  const { t } = useI18n()
+  const href = useHref('/chat/history')
+  const { data } = useSessionListQuery()
+  const totalActive = useMemo(() => data && activeSidebarSessions(data.sessions).length, [data])
+  return (
+    <a
+      data-sidebar-history
+      href={href}
+      className="flex h-8 items-center gap-2 rounded-[var(--r-md)] px-2.5 text-[13px] text-content-muted transition-colors duration-(--d-fast) hover:bg-surface-hover hover:text-content-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus pointer-coarse:h-11"
+      onClick={(event) => {
+        if (plainClick(event)) {
+          event.preventDefault()
+          onOpenHistory()
+        }
+      }}
+    >
+      <History className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+      {t('board:sidebar.allChats')}
+      <span className="ml-auto tabular-nums">{totalActive}</span>
+    </a>
   )
 }
 
@@ -737,12 +868,16 @@ function MoreLink({
 function SidebarWorkspaceGroup({
   group,
   label,
+  filtering,
+  onNewTask,
   onCollapsedChange,
   onExpandedChange,
   children,
 }: {
   group: SidebarRecentGroup
   label: string
+  filtering: boolean
+  onNewTask?: () => void
   onCollapsedChange: (collapsed: boolean) => void
   onExpandedChange: (expanded: boolean) => void
   children: (rows: SidebarRecentGroup['rows']) => ReactNode
@@ -755,25 +890,40 @@ function SidebarWorkspaceGroup({
       onOpenChange={(open) => onCollapsedChange(!open)}
       data-sidebar-workspace={group.key}
     >
-      <h3 className="m-0">
-        <CollapsibleTrigger
-          className="group/workspace flex h-7 w-full min-w-0 items-center gap-1.5 rounded-[var(--r-md)] px-2.5 text-left text-xs text-content-secondary transition-colors duration-(--d-fast) hover:bg-surface-hover hover:text-content focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus pointer-coarse:h-11"
-          title={group.cwd || undefined}
-        >
-          <ChevronRight
-            className="size-3.5 flex-none text-content-muted transition-transform duration-(--d-fast) group-data-[state=open]/workspace:rotate-90 motion-reduce:transition-none"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
-          <span className="flex-none text-[11.5px] text-content-muted tabular-nums">
-            <span className="sr-only">
-              {t('board:sidebar.workspaceCount', { count: group.count })}
+      <div className="group/header flex min-w-0 items-center">
+        <h3 className="m-0 min-w-0 flex-1">
+          <CollapsibleTrigger
+            disabled={filtering}
+            className="group/workspace flex h-7 w-full min-w-0 items-center gap-1.5 rounded-[var(--r-md)] px-2.5 text-left text-xs text-content-secondary transition-colors duration-(--d-fast) hover:bg-surface-hover hover:text-content focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus pointer-coarse:h-11"
+            title={group.cwd || undefined}
+          >
+            <ChevronRight
+              className="size-3.5 flex-none text-content-muted transition-transform duration-(--d-fast) group-data-[state=open]/workspace:rotate-90 motion-reduce:transition-none"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
+            <span className="flex-none text-[11.5px] text-content-muted tabular-nums">
+              <span className="sr-only">
+                {t('board:sidebar.workspaceCount', { count: group.count })}
+              </span>
+              <span aria-hidden="true">{group.count}</span>
             </span>
-            <span aria-hidden="true">{group.count}</span>
-          </span>
-        </CollapsibleTrigger>
-      </h3>
+          </CollapsibleTrigger>
+        </h3>
+        {onNewTask && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t('board:project.newTaskHere')}
+            title={t('board:project.newTaskHere')}
+            onClick={onNewTask}
+            className="max-[650px]:size-11 max-[650px]:opacity-100 opacity-0 group-hover/header:opacity-100 group-focus-within/header:opacity-100 pointer-coarse:opacity-100"
+          >
+            <Plus />
+          </Button>
+        )}
+      </div>
       <CollapsibleContent>
         {list}
         {(group.hidden > 0 || group.expanded) && (
@@ -850,7 +1000,7 @@ function SidebarRowItem({
   denyBinding,
   onKeyDown,
   drawer = false,
-  showTime = false,
+  projectLabel,
 }: {
   row: SidebarRow
   href: string
@@ -863,7 +1013,7 @@ function SidebarRowItem({
   denyBinding: string | null
   onKeyDown: (event: ReactKeyboardEvent<HTMLAnchorElement>, row: SidebarRow) => void
   drawer?: boolean
-  showTime?: boolean
+  projectLabel?: string
 }) {
   const { t, language } = useI18n()
   const itemRef = useRef<HTMLLIElement>(null)
@@ -911,12 +1061,12 @@ function SidebarRowItem({
     return () => observer.disconnect()
   }, [])
 
-  // 项目行只显示标题与未读、置顶标记；跨项目最近行也显示修改时间。
-  // 状态要紧的会话已经在上面的需要你 / 运行中里。悬停时右侧照样出现 ⋯。
+  // 跨项目最近行补充项目名和相对时间；项目内只标出仍在运行或需要处理的状态。
   const plain = row.group === 'recent'
+  const showGlyph = !plain || row.glyph === 'run' || row.glyph === 'attention'
   let meta = ''
   let reason = ''
-  if (plain) meta = showTime && row.at !== null ? relativeTime(row.at, language) : ''
+  if (plain) meta = projectLabel && row.at !== null ? relativeTime(row.at, language) : ''
   else if (row.group === 'attention') {
     meta = formatSidebarWait(row.waitingSince === null ? null : now - row.waitingSince)
     reason = reasonText(t, row.reasons)
@@ -934,7 +1084,7 @@ function SidebarRowItem({
       : undefined
 
   const reveal =
-    'invisible opacity-0 transition-[opacity,visibility] delay-[80ms] duration-[120ms] group-hover/row:visible group-hover/row:opacity-100 group-focus-within/row:visible group-focus-within/row:opacity-100 group-data-[menu-open]/row:visible group-data-[menu-open]/row:opacity-100 pointer-coarse:hidden'
+    'invisible opacity-0 transition-[opacity,visibility] delay-[80ms] duration-[120ms] group-hover/row:visible group-hover/row:opacity-100 group-focus-within/row:visible group-focus-within/row:opacity-100 group-data-[menu-open]/row:visible group-data-[menu-open]/row:opacity-100 pointer-coarse:visible pointer-coarse:opacity-100'
   // 时长淡出后宽度也收为 0（80ms 后一步到位，不做宽度动画），让出的位置给标题。
   const metaFade =
     'max-w-24 overflow-hidden whitespace-nowrap [transition:opacity_120ms_80ms,max-width_0s_80ms] group-hover/row:max-w-0 group-hover/row:opacity-0 group-focus-within/row:max-w-0 group-focus-within/row:opacity-0 group-data-[menu-open]/row:max-w-0 group-data-[menu-open]/row:opacity-0 pointer-coarse:group-hover/row:max-w-24 pointer-coarse:group-hover/row:opacity-100'
@@ -942,7 +1092,7 @@ function SidebarRowItem({
   const quickRoom =
     'group-hover/row:pr-[max(10px,var(--quick-w,0px))] group-focus-within/row:pr-[max(10px,var(--quick-w,0px))] group-data-[menu-open]/row:pr-[max(10px,var(--quick-w,0px))]'
   const quickButton =
-    'flex h-[26px] flex-none items-center gap-1 rounded-[var(--r-sm)] px-2 text-[12.5px] leading-none font-medium transition-colors duration-(--d-fast) focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus'
+    'flex pointer-coarse:hidden h-[26px] flex-none items-center gap-1 rounded-[var(--r-sm)] px-2 text-[12.5px] leading-none font-medium transition-colors duration-(--d-fast) focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus'
 
   return (
     <li
@@ -966,10 +1116,13 @@ function SidebarRowItem({
               : 'h-12 pointer-coarse:h-14'
             : drawer
               ? 'h-11'
-              : plain
-                ? 'h-8 pointer-coarse:h-11'
-                : 'h-9 pointer-coarse:h-11',
+              : projectLabel
+                ? 'h-10 pointer-coarse:h-11'
+                : plain
+                  ? 'h-8 pointer-coarse:h-11'
+                  : 'h-9 pointer-coarse:h-11',
           quickRoom,
+          drawer ? 'pr-14' : 'pointer-coarse:pr-14',
           current ? 'bg-surface-active' : 'group-hover/row:bg-surface-hover',
         )}
         onClick={(event) => {
@@ -979,35 +1132,38 @@ function SidebarRowItem({
         }}
         onKeyDown={(event) => onKeyDown(event, row)}
       >
-        <span
-          hidden={plain}
-          className={cn(
-            'relative grid size-4 flex-none place-items-center',
-            attention && 'self-start mt-[7px]',
-          )}
-        >
-          {row.group === 'pinned' ? (
-            <Pin
-              className="size-3.5 text-content-muted"
-              strokeWidth={1.75}
-              role="img"
-              aria-label={t('board:sidebar.group.pinned')}
-            />
-          ) : (
-            <StatusGlyph
-              status={row.glyph}
-              phase={row.group === 'running' ? row.phase : undefined}
-              label={attention ? undefined : glyphLabel(t, row)}
-            />
-          )}
-          {attention && (
-            <span
-              ref={ringRef}
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-1 rounded-full bg-st-attn-fill opacity-0"
-            />
-          )}
-        </span>
+        {showGlyph && (
+          <span
+            className={cn(
+              'relative grid size-4 flex-none place-items-center',
+              plain && 'size-3',
+              attention && 'self-start mt-[7px]',
+            )}
+          >
+            {row.group === 'pinned' ? (
+              <Pin
+                className="size-3.5 text-content-muted"
+                strokeWidth={1.75}
+                role="img"
+                aria-label={t('board:sidebar.group.pinned')}
+              />
+            ) : (
+              <StatusGlyph
+                status={row.glyph}
+                className={plain ? 'size-3' : undefined}
+                phase={row.group === 'running' ? row.phase : undefined}
+                label={attention ? undefined : glyphLabel(t, row)}
+              />
+            )}
+            {attention && (
+              <span
+                ref={ringRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-1 rounded-full bg-st-attn-fill opacity-0"
+              />
+            )}
+          </span>
+        )}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-baseline gap-1.5">
             {plain && row.botSession && !row.bot && (
@@ -1051,6 +1207,9 @@ function SidebarRowItem({
           </span>
           {attention && (
             <span className="truncate text-xs leading-[17px] text-warning-strong">{reason}</span>
+          )}
+          {projectLabel && (
+            <span className="truncate text-xs leading-4 text-content-muted">{projectLabel}</span>
           )}
         </span>
         {meta && (
@@ -1101,12 +1260,12 @@ function SidebarRowItem({
         data-sidebar-quick
         className={cn(
           'absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-1',
-          reveal,
-          // 抽屉里批准键常驻在行下面，不再叠一层悬停快捷处理。
-          drawer && 'hidden',
+          drawer ? 'top-0 translate-y-0' : reveal,
+          'pointer-coarse:top-0 pointer-coarse:translate-y-0',
         )}
       >
-        {row.group === 'attention' &&
+        {!drawer &&
+          row.group === 'attention' &&
           (row.quickAction.kind === 'decide' ? (
             <>
               <button
@@ -1159,7 +1318,8 @@ function SidebarRowItem({
           canMarkHandled={row.group === 'attention' && row.status === 'failed'}
           open={menuOpen}
           onOpenChange={setMenuOpen}
-          side="right"
+          className={drawer ? 'size-11' : 'pointer-coarse:size-11'}
+          side={drawer ? 'bottom' : 'right'}
         />
       </div>
     </li>

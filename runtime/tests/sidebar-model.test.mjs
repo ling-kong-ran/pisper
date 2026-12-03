@@ -3,9 +3,13 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { BROWSER_PREFERENCE_KEYS } from '../../shared/browser-preferences.mjs'
 import { STORAGE_KEYS } from '../../src/app/storage.ts'
-import { parseBoardCard } from '../../src/features/board/board-api.ts'
+import { ensureBoardMessages } from '../../src/app/i18n.ts'
+import { boardApi, parseBoardCard } from '../../src/features/board/board-api.ts'
+import { useSessionRowActions } from '../../src/features/board/useSessionRowActions.ts'
 import { buildBoardItems } from '../../src/features/board/board-model.ts'
 import {
   SIDEBAR_DONE_LIMIT,
@@ -442,21 +446,32 @@ test('alt arrows walk the visible sidebar order without wrapping', () => {
 test('the sidebar preference is registered, read through page-state storage and tolerant of junk', async () => {
   assert.equal(STORAGE_KEYS.sidebar, 'pisper-sidebar')
   assert.ok(BROWSER_PREFERENCE_KEYS.includes('pisper-sidebar'))
-  const defaults = { collapsed: false, doneCollapsed: false, collapsedWorkspaces: [] }
+  const defaults = {
+    collapsed: false,
+    doneCollapsed: false,
+    collapsedWorkspaces: [],
+    openedWorkspaces: [],
+    viewMode: 'projects',
+  }
   assert.deepEqual(DEFAULT_SIDEBAR_PREFERENCE, defaults)
   for (const raw of [null, '', 'nope', '[]', '1', 'true', '{"collapsed":"yes"}', 42, {}])
     assert.deepEqual(parseSidebarPreference(raw), defaults)
   const saved = serializeSidebarPreference({
+    viewMode: 'recent',
+    openedWorkspaces: ['/w/a', '/w/b'],
     collapsed: true,
     doneCollapsed: false,
     collapsedWorkspaces: ['/w/a'],
   })
   assert.deepEqual(parseSidebarPreference(saved), {
+    viewMode: 'recent',
+    openedWorkspaces: ['/w/b'],
     collapsed: true,
     doneCollapsed: false,
     collapsedWorkspaces: ['/w/a'],
   })
   assert.deepEqual(parseSidebarPreference('{"collapsed":true,"doneCollapsed":true,"width":999}'), {
+    ...defaults,
     collapsed: true,
     doneCollapsed: true,
     collapsedWorkspaces: [],
@@ -475,6 +490,11 @@ test('the sidebar preference is registered, read through page-state storage and 
     SIDEBAR_COLLAPSED_WORKSPACE_LIMIT,
   )
   assert.equal(parseSidebarPreference(saved).width, undefined)
+  assert.deepEqual(parseSidebarPreference({ viewMode: 'invalid', openedWorkspaces: 123 }), defaults)
+  assert.deepEqual(
+    parseSidebarPreference({ openedWorkspaces: [null, '', 'a', 'a', 1] }).openedWorkspaces,
+    ['a'],
+  )
 
   // 唯一所有者：侧栏状态只经 page-state-storage 写 'pisper-sidebar'；ui-store 不再持有旧侧栏字段，
   // 也不再读旧的仅 localStorage 键 pisper-sidebar-collapsed。
@@ -532,9 +552,7 @@ test('the sidebar is the same on every page; all-agents filters live in the page
   assert.match(board, /ready && filtered && phone && model\.total > 0/)
 })
 
-test('the component studio rails the sidebar for its visit without touching the saved preference', (t) => {
-  // 规格 2.3 / 5.1：进入工作室时侧栏默认收成窄轨；用户在工作室里展开 / 收起只改本次停留；
-  // 离开后回到 'pisper-sidebar' 里的偏好，偏好本身从头到尾没被写过。
+function sidebarPreferencesFixture(t) {
   // Node 里没有 window：给 page-state-storage 一个内存版的 localStorage / sessionStorage。
   const memory = () => {
     const map = new Map()
@@ -553,6 +571,31 @@ test('the component studio rails the sidebar for its visit without touching the 
   })
   const sidebar = () => useSidebarStore.getState()
   const saved = () => parseSidebarPreference(pageStateStorage.getItem(STORAGE_KEYS.sidebar))
+  const initial = sidebar()
+  t.after(() => useSidebarStore.setState(initial))
+  return { sidebar, saved }
+}
+
+test('view and manual folds persist while showing more recent chats is temporary', (t) => {
+  const { sidebar, saved } = sidebarPreferencesFixture(t)
+  sidebar().setViewMode('recent')
+  sidebar().setRecentExpanded(true)
+  for (let i = 0; i <= SIDEBAR_COLLAPSED_WORKSPACE_LIMIT; i++)
+    sidebar().setWorkspaceCollapsed(String(i), false)
+  assert.equal(saved().openedWorkspaces.length, SIDEBAR_COLLAPSED_WORKSPACE_LIMIT)
+  assert.equal(saved().openedWorkspaces.includes('0'), false)
+  sidebar().setWorkspaceCollapsed('1', true)
+  assert.deepEqual(saved().collapsedWorkspaces, ['1'])
+  assert.ok(!saved().openedWorkspaces.includes('1'))
+  sidebar().setWorkspaceCollapsed('1', false)
+  assert.deepEqual(saved().collapsedWorkspaces, [])
+  assert.equal(saved().openedWorkspaces.at(-1), '1')
+  assert.equal(saved().viewMode, 'recent')
+  assert.ok(!('recentExpanded' in JSON.parse(pageStateStorage.getItem(STORAGE_KEYS.sidebar))))
+})
+
+test('the component studio rails the sidebar for its visit without touching the saved preference', (t) => {
+  const { sidebar, saved } = sidebarPreferencesFixture(t)
   for (const preferred of [false, true]) {
     sidebar().setCollapsed(preferred)
     assert.equal(saved().collapsed, preferred)
@@ -578,23 +621,7 @@ test('the component studio rails the sidebar for its visit without touching the 
 
 test('narrow windows rail the sidebar without touching the saved preference', (t) => {
   // 窗口宽不到 900 时自动收成窄轨，给内容让出位置；期间展开 / 收起不落盘，变宽后回到偏好。
-  const memory = () => {
-    const map = new Map()
-    return {
-      getItem: (key) => (map.has(key) ? map.get(key) : null),
-      setItem: (key, value) => map.set(key, String(value)),
-      removeItem: (key) => map.delete(key),
-    }
-  }
-  const hadWindow = 'window' in globalThis
-  const previousWindow = globalThis.window
-  globalThis.window = { localStorage: memory(), sessionStorage: memory() }
-  t.after(() => {
-    if (hadWindow) globalThis.window = previousWindow
-    else delete globalThis.window
-  })
-  const sidebar = () => useSidebarStore.getState()
-  const saved = () => parseSidebarPreference(pageStateStorage.getItem(STORAGE_KEYS.sidebar))
+  const { sidebar, saved } = sidebarPreferencesFixture(t)
   sidebar().setCollapsed(false)
   sidebar().enterNarrowRail()
   assert.equal(sidebar().collapsed, true)
@@ -656,7 +683,7 @@ test('the sidebar keeps needs-you and running in place and lists recent chats be
   assert.equal(fresh.unread, true)
   assert.deepEqual(
     recents.recentRows.map((row) => row.id),
-    ['bot', 'draft', 'waiting', 'new', 'old'],
+    ['bot', 'draft', 'waiting', 'new', 'old', 'pinned'],
   )
   // 空会话也可从最近列表打开。
   assert.ok(
@@ -800,7 +827,7 @@ test('recent workspaces stay listed past the old cap, in saved order, including 
   assert.equal(all.groups.at(-1).key, '/w/hot')
   assert.deepEqual(
     all.rows.map((row) => row.id),
-    spread.map((session) => session.id),
+    ['p0', 'p1'],
   )
   // 未登记、有会话的目录也不丢掉；正在看的那个本来就在列表里，不必靠“例外”才出现。
   const keep = buildSidebarRecents(spread, {
@@ -834,7 +861,7 @@ test('recent workspaces stay listed past the old cap, in saved order, including 
   )
   assert.deepEqual(
     withEmpty.rows.map((row) => row.id),
-    ['b', 'a'],
+    ['b'],
   )
 
   // 侧栏和 ⌥↑ / ⌥↓ 读的是同一份结果，并且把保存的顺序、登记项目传进去。
@@ -842,4 +869,114 @@ test('recent workspaces stay listed past the old cap, in saved order, including 
   assert.match(hook, /useWorkspaceOrderStore\(\(state\) => state\.order\)/)
   assert.match(hook, /useRegisteredProjectsStore\(\(state\) => state\.projects\)/)
   assert.match(hook, /order,\s*registered,/)
+})
+
+test('smart folding uses saved project positions, explicit choices and the current chat', () => {
+  const sessions = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => ({ id, cwd: '/' + id }))
+  const order = ['/b', '/a', '/c', '/d', '/e']
+  const build = (list, extra = {}) =>
+    buildSidebarRecents(list, { items: [], currentId: 'e', order, ...extra })
+  const open = (result) =>
+    result.groups.filter((group) => !group.collapsed).map((group) => group.key)
+  assert.deepEqual(open(build(sessions.slice(0, 3))), ['/b', '/a', '/c'])
+  assert.deepEqual(open(build(sessions)), ['/b', '/a', '/e'])
+  const manual = build(sessions.toReversed(), {
+    collapsed: new Set(['/b', '/e']),
+    opened: new Set(['/d']),
+  })
+  assert.deepEqual(open(manual), ['/a', '/d'])
+  assert.deepEqual(manual.workspaceKeys, [...order, '/f'])
+  assert.deepEqual(
+    manual.groups.find((g) => g.key === '/e').rows.map((r) => r.id),
+    ['e'],
+  )
+})
+
+test('filtering reveals all title, path and project-name matches without changing totals or order', () => {
+  const sessions = Array.from({ length: 20 }, (_, i) => ({
+    id: String(i),
+    name: 'Session ' + i,
+    cwd: '/src/engine',
+    activityOrder: i + 1,
+  }))
+  sessions.push(
+    { id: 'other', name: 'Other', cwd: '/other' },
+    { ...sessions[0] },
+    { id: 'gone', cwd: '/other', archived: true },
+  )
+  const build = (extra) =>
+    buildSidebarRecents(sessions, {
+      items: [],
+      currentId: '0',
+      collapsed: new Set(['/src/engine']),
+      projectLabels: new Map([['/src/engine', 'Build Team']]),
+      ...extra,
+    })
+  const normal = build({})
+  assert.equal(normal.totalActive, 21)
+  assert.equal(normal.recentTotal, 21)
+  assert.deepEqual(
+    normal.recentRows.map((r) => r.id),
+    [
+      ...sessions
+        .slice(5, 20)
+        .toReversed()
+        .map((s) => s.id),
+      '0',
+    ],
+  )
+  assert.equal(normal.recentHidden, 5)
+  assert.equal(build({ currentId: '' }).recentRows.length, 15)
+  assert.equal(build({ recentExpanded: true }).recentRows.length, 21)
+  for (const query of [' BUILD team ', '/SRC/eng', 'session']) {
+    const filtered = build({ query })
+    assert.deepEqual(filtered.workspaceKeys, normal.workspaceKeys)
+    assert.equal(filtered.groups.length, 1)
+    assert.equal(filtered.groups[0].collapsed, false)
+    assert.equal(filtered.rows.length, 20)
+    assert.equal(filtered.rows[0].workspaceKey, '/src/engine')
+    assert.equal(filtered.rows[0].cwd, '/src/engine')
+    assert.equal(filtered.recentHidden, 0)
+    assert.equal(filtered.totalActive, 21)
+  }
+  assert.deepEqual(
+    build({ query: 'Session 19' }).rows.map((r) => r.id),
+    ['19'],
+  )
+  assert.deepEqual(build({ query: 'missing' }).groups, [])
+})
+
+test('the archive toast restores the same chat through the board organization action', async (t) => {
+  await ensureBoardMessages()
+  const changes = []
+  t.mock.method(boardApi, 'updateOrganization', async (id, patch) => {
+    changes.push([id, patch])
+    return { id, ...patch }
+  })
+  const archived = Promise.withResolvers()
+  const restored = Promise.withResolvers()
+  const notices = [archived, restored]
+  const onArchived = t.mock.fn()
+  let actions
+  function Row() {
+    actions = useSessionRowActions({
+      notify: (...args) => notices.shift().resolve(args),
+      onArchived,
+    })
+    return null
+  }
+  renderToStaticMarkup(createElement(Row))
+  actions.archive({ id: 'restore-me', title: 'Undo test', pinned: false })
+  const [, tone, { action }] = await archived.promise
+  assert.equal(tone, 'success')
+  assert.equal(onArchived.mock.calls[0].arguments[0], 'restore-me')
+  assert.equal(action.label, '撤销')
+  action.onAction()
+  const [message] = await restored.promise
+  assert.equal(message, '已恢复会话：Undo test')
+  assert.deepEqual(changes, [
+    ['restore-me', { archived: true }],
+    ['restore-me', { archived: false }],
+  ])
+  assert.equal(onArchived.mock.callCount(), 1)
 })

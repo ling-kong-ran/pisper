@@ -25,10 +25,14 @@ export function useSidebarRecents(
   items: readonly BoardItem[],
   sessions: readonly SessionSummary[] | undefined,
   currentId: string,
+  query = '',
+  projectLabels?: ReadonlyMap<string, string>,
 ) {
   // 侧栏与快捷键共享折叠状态，键盘仍能切到其他分区里可见的会话。
   const collapsedKeys = useSidebarStore((state) => state.collapsedWorkspaces)
   const expandedKeys = useSidebarStore((state) => state.expandedWorkspaces)
+  const openedKeys = useSidebarStore((state) => state.openedWorkspaces)
+  const recentExpanded = useSidebarStore((state) => state.recentExpanded)
   // 组间顺序与管理项目同一份偏好；登记项目即使还没有会话也要出现在这同一份结果里。
   const order = useWorkspaceOrderStore((state) => state.order)
   const registered = useRegisteredProjectsStore((state) => state.projects)
@@ -38,15 +42,45 @@ export function useSidebarRecents(
         items,
         currentId,
         collapsed: new Set(collapsedKeys),
+        opened: new Set(openedKeys),
         expanded: new Set(expandedKeys),
+        recentExpanded,
+        query,
+        projectLabels,
         order,
         registered,
       }),
-    [collapsedKeys, currentId, expandedKeys, items, order, registered, sessions],
+    [
+      collapsedKeys,
+      currentId,
+      openedKeys,
+      expandedKeys,
+      recentExpanded,
+      query,
+      projectLabels,
+      items,
+      order,
+      registered,
+      sessions,
+    ],
   )
+  // 离开当前会话后保留刚才展开的项目，手动收起仍优先。
+  const currentWorkspace = recents.groups.find((group) =>
+    group.rows.some((row) => row.id === currentId),
+  )?.key
+  useEffect(() => {
+    if (!currentWorkspace) return
+    const state = useSidebarStore.getState()
+    if (
+      !state.collapsedWorkspaces.includes(currentWorkspace) &&
+      !state.openedWorkspaces.includes(currentWorkspace)
+    ) {
+      state.setWorkspaceCollapsed(currentWorkspace, false)
+    }
+  }, [currentWorkspace])
   // 目录快照会随聊天活动重排，首次看到的项目要记住位置。
   useEffect(() => {
-    useWorkspaceOrderStore.getState().rememberWorkspaces(recents.groups.map((group) => group.key))
-  }, [recents.groups])
+    useWorkspaceOrderStore.getState().rememberWorkspaces(recents.workspaceKeys)
+  }, [recents.workspaceKeys])
   return recents
 }

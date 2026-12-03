@@ -21,6 +21,7 @@ export type PhoneDrawerProps = {
   onOpenSettings: () => void
   // 会话分组（看板领域，随看板 store 懒加载）。
   content: ReactNode
+  historyLink: ReactNode
   // 全部代理右侧的代理总数（可选）。
   boardCount?: ReactNode
   update?: ReactNode
@@ -37,6 +38,7 @@ export function PhoneDrawer({
   onOpenFeatures,
   onOpenSettings,
   content,
+  historyLink,
   boardCount,
   update,
 }: PhoneDrawerProps) {
@@ -77,6 +79,10 @@ export function PhoneDrawer({
         side="left"
         showCloseButton={false}
         data-phone-drawer
+        onEscapeKeyDown={(event) => {
+          if (event.target instanceof Element && event.target.matches('[data-sidebar-query]'))
+            event.preventDefault()
+        }}
         // 抽屉由 ☰ 经 store 打开（不是 Radix 的触发键）：关上后把焦点明确还给看得见的那个 ☰。
         onCloseAutoFocus={(event) => {
           const menu = document.querySelector<HTMLElement>('[data-phone-menu]')
@@ -125,10 +131,11 @@ export function PhoneDrawer({
         </nav>
         <div
           data-drawer-sessions
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-1"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pt-1"
         >
           {content}
         </div>
+        <div className="flex-none px-2">{historyLink}</div>
         <div className="flex flex-none items-center gap-1 border-t border-stroke-soft px-2 py-2">
           <div className="min-w-0 flex-1">
             {entry('settings', Settings, t('navigation:navigation.settings'), onOpenSettings)}
