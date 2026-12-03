@@ -687,6 +687,7 @@ export class AgentRuntimeFacade {
     // 会话列表、看板、/messages 与 /live 都要报告“在跑”，否则别处打开会话会读到“空页、未运行”。
     // 同一会话的第二次 prompt 在准备阶段就拒绝，不再两轮并发装配。
     const requestedId = typeof options.sessionId === 'string' ? options.sessionId : ''
+    if (this.sessionTrash?.has(requestedId)) throw pisperError('not_found', 'session')
     const resident = this.sessions.get(requestedId)
     if (
       requestedId &&
@@ -2786,6 +2787,7 @@ export class AgentRuntimeFacade {
     this.auxiliaryTitles?.dispose()
     if (this.sessionRuntimeSweepTimer) clearInterval(this.sessionRuntimeSweepTimer)
     this.sessionRuntimeSweepTimer = null
+    await this.sessionTrash?.tail
     if (this.botProactiveTimer) clearInterval(this.botProactiveTimer)
     this.botProactiveTimer = null
     await this.modelListRefresh?.dispose()

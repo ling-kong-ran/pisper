@@ -1522,25 +1522,38 @@ try {
   await page.reload()
   await page.getByRole('button', { name: 'PI UI CRUD 验收 的更多操作', exact: true }).waitFor()
   report.checks.push('session rename through history UI persists across reload')
-  for (const [id, name] of [
-    [secondaryId, 'PI side draft'],
-    [sessionId, 'PI UI CRUD 验收'],
-  ]) {
-    const actions = page.getByRole('button', { name: `${name} 的更多操作`, exact: true })
-    await actions.click()
-    await page.getByRole('menuitem', { name: '删除会话', exact: true }).click()
-    const confirmation = page.getByRole('dialog', { name: '删除会话', exact: true })
-    const [deleted] = await Promise.all([
-      page.waitForResponse(
-        (r) =>
-          new URL(r.url()).pathname === `/api/sessions/${id}` && r.request().method() === 'DELETE',
-      ),
-      confirmation.getByRole('button', { name: '删除', exact: true }).click(),
-    ])
-    assert.ok(deleted.ok())
-    await confirmation.waitFor({ state: 'hidden' })
-    await actions.waitFor({ state: 'hidden' })
-  }
+  const secondaryMenu = page.getByRole('button', { name: 'PI side draft 的更多操作', exact: true })
+  await secondaryMenu.click()
+  await page.getByRole('menuitem', { name: '删除会话', exact: true }).click()
+  await page
+    .getByRole('dialog', { name: '移入回收站', exact: true })
+    .getByRole('button', { name: '移入回收站', exact: true })
+    .click()
+  await secondaryMenu.waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '回收站', exact: true }).click()
+  const trashDialog = page.getByRole('dialog', { name: '回收站' })
+  await trashDialog.getByRole('button', { name: '恢复「PI side draft」' }).click()
+  await trashDialog
+    .getByRole('button', { name: '恢复「PI side draft」' })
+    .waitFor({ state: 'detached' })
+  await page.keyboard.press('Escape')
+  await secondaryMenu.waitFor()
+  await page.getByRole('button', { name: '批量删除', exact: true }).click()
+  for (const name of ['PI side draft', 'PI UI CRUD 验收'])
+    await page.getByRole('checkbox', { name: `选择「${name}」` }).check()
+  await page.getByRole('button', { name: '移入回收站', exact: true }).click()
+  const confirmation = page.getByRole('dialog', { name: '移入回收站', exact: true })
+  const [moved] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/session-trash' &&
+        response.request().method() === 'POST',
+    ),
+    confirmation.getByRole('button', { name: '移入回收站', exact: true }).click(),
+  ])
+  assert.ok(moved.ok())
+  const trashed = await api('/api/session-trash')
+  assert.ok([sessionId, secondaryId].every((id) => trashed.sessions.some((row) => row.id === id)))
   const sessions = await api('/api/sessions')
   assert.ok(!JSON.stringify(sessions).includes(sessionId))
   assert.ok(!JSON.stringify(sessions).includes(secondaryId))

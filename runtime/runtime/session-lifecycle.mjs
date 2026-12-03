@@ -94,6 +94,7 @@ const SESSION_HISTORY_CACHE_MEMORY_MULTIPLIER = 4
 
 export class SessionLifecycle {
   constructor({
+    isTrashed = () => false,
     cwd,
     sessionDir,
     sessions,
@@ -134,6 +135,7 @@ export class SessionLifecycle {
     setRuntimeVersion,
     projectlessRoot = '',
   }) {
+    this.isTrashed = isTrashed
     this.cwd = cwd
     this.projectlessRoot = projectlessRoot
     this.sessionDir = sessionDir
@@ -579,9 +581,11 @@ export class SessionLifecycle {
     result.sort(
       (left, right) => new Date(right.modified).getTime() - new Date(left.modified).getTime(),
     )
-    return includeSideChats
-      ? result
-      : result.filter((session) => !isSideChatId(session.id) && !sessionMeta[session.id]?.sideChat)
+    return result.filter(
+      (session) =>
+        !this.isTrashed(session.id) &&
+        (includeSideChats || (!isSideChatId(session.id) && !sessionMeta[session.id]?.sideChat)),
+    )
   }
 
   // 创建会话：先写最小会话文件供重启与并发整理定位，真正的运行时等首次消息时才装配。
@@ -1500,6 +1504,10 @@ export class SessionLifecycle {
 
   // 获取或创建会话运行时：优先活动缓存，其次待物化，再磁盘恢复，最后按选项新建。
   async getOrCreateSession(id, { createIfMissing = true, signal } = {}) {
+    if (this.isTrashed(id)) {
+      if (!createIfMissing) return null
+      throw pisperError('not_found', 'session')
+    }
     const state = this.getRuntimeState()
     if (id && this.sessions.has(id)) {
       const current = this.sessions.get(id)

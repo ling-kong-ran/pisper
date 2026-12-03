@@ -13,6 +13,9 @@ import {
   SquarePen,
   Trash2,
 } from 'lucide-react'
+import { Checkbox } from '@/components/ui/checkbox'
+import { useRuntimeCapabilitiesStore } from '@/stores/runtime-capabilities-store'
+import { SessionTrashDialog } from './SessionTrashDialog'
 import { APP_NAME } from '@/app/brand'
 import type { Notify } from '@/app/route-context'
 import { useI18n } from '@/app/use-i18n'
@@ -78,7 +81,8 @@ import {
 } from './history-list'
 import { applySessionOrganizationUpdate, orderVisibleSessions } from './session-list'
 import {
-  deleteCatalogSession,
+  restoreCatalogSessions,
+  moveCatalogSessionsToTrash,
   renameCatalogSession,
   SessionOrganizationProtocolError,
   updateSessionOrganization,
@@ -119,6 +123,14 @@ export function ChatHistoryPage({
   requestText,
 }: ChatHistoryPageProps) {
   const { t, language } = useI18n()
+  const supportsTrash = useRuntimeCapabilitiesStore(
+    (state) => state.capabilities.features.sessionTrash,
+  )
+  const [selection, setSelection] = useState<{ key: string; ids: Set<string> } | null>(null)
+  const bulkRef = useRef<HTMLButtonElement>(null)
+  const selectRef = useRef<HTMLButtonElement>(null)
+  const wasSelecting = useRef(false)
+  const [moving, setMoving] = useState(false)
   const phone = usePhoneShell()
   const searchShortcut = useShortcutLabel('focusSearch')
   // 搜索词归页面自己（换页即清空，与原共享页头一致）；外壳的“/”按固定 id 聚焦这里的搜索框。
@@ -136,6 +148,7 @@ export function ChatHistoryPage({
   // 选中的项目被删掉或改了目录后回到全部项目，不停在一个下拉里已经没有的值上。
   const project = projects.some((item) => item.key === projectFilter) ? projectFilter : ''
   const filterKey = JSON.stringify([historyView, query, project, scope, sort, layout])
+  const selectionKey = JSON.stringify([historyView, query, project, scope])
   const [pageLimit, setPageLimit] = useState({ filterKey, count: HISTORY_BATCH_SIZE })
   const completedBatchFocusRef = useRef(false)
   const completedBatchStatusRef = useRef<HTMLParagraphElement>(null)
@@ -234,6 +247,44 @@ export function ChatHistoryPage({
     ],
   )
   const total = list?.total ?? grouped?.total ?? 0
+  useEffect(() => {
+    setSelection(null)
+  }, [selectionKey])
+  const selecting = selection?.key === selectionKey
+  useEffect(() => {
+    if (selecting) selectRef.current?.focus()
+    else if (wasSelecting.current) bulkRef.current?.focus()
+    wasSelecting.current = selecting
+  }, [selecting])
+  useEffect(() => {
+    if (!selecting || moving) return
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key === 'Escape' &&
+        !event.defaultPrevented &&
+        !document.querySelector('[role="dialog"]')
+      ) {
+        event.preventDefault()
+        setSelection(null)
+      }
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [selecting, moving])
+  const displayed = (list?.items ?? grouped?.groups.flatMap((group) => group.items) ?? []).filter(
+    (row) => !row.streaming && !row.queue,
+  )
+
+  const selectedIds = selecting
+    ? sessions.filter((row) => selection.ids.has(row.id)).map((row) => row.id)
+    : []
+  const toggleSelection = (id: string) =>
+    setSelection((current) => {
+      const ids = new Set(current?.key === selectionKey ? current.ids : [])
+      if (ids.has(id)) ids.delete(id)
+      else ids.add(id)
+      return { key: selectionKey, ids }
+    })
   const scopeCounts = useMemo(() => countHistoryScopes(sessions, project), [sessions, project])
   const projectCounts = useMemo(
     () => countHistoryProjects(sessions, historyView, scope, query, projectLabels),
@@ -317,30 +368,58 @@ export function ChatHistoryPage({
     }
   }
 
-  const deleteSession = async (session: SessionSummary) => {
+  const deleteSessions = async (ids: string[], name?: string) => {
+    if (!ids.length || moving) return
+    const targets = new Set(ids)
+    const pinned = sessions.filter((row) => targets.has(row.id) && row.pinned).length
     const approved = await requestConfirm({
-      title: t('chat:chatHistoryPage.deleteChat'),
-      message: t('chat:chatHistoryPage.deleteChatNameThisAlsoRemovesLocalChatHistory', {
-        name: session.name,
-      }),
-      confirmLabel: t('chat:chatHistoryPage.delete'),
+      title: t('chat:trash.move'),
+      message:
+        (name
+          ? t('chat:trash.confirmOne', { name })
+          : t('chat:trash.confirmMany', { count: ids.length })) +
+        (pinned ? ' ' + t('chat:trash.includesPinned', { count: pinned }) : ''),
+      confirmLabel: t('chat:trash.move'),
     })
     if (!approved) return
+    setMoving(true)
+    setError('')
     try {
-      await deleteCatalogSession(session.id)
-      const remaining = sessions.filter((item) => item.id !== session.id)
-      writeSessions((current) => current.filter((item) => item.id !== session.id))
-      if (activeId === session.id) {
-        const nextId = orderVisibleSessions(remaining)[0]?.id || ''
+      await moveCatalogSessionsToTrash(ids)
+      const removed = new Set(ids)
+      writeSessions((current) => current.filter((item) => !removed.has(item.id)))
+      if (removed.has(activeId)) {
+        const nextId =
+          orderVisibleSessions(sessions.filter((item) => !removed.has(item.id)))[0]?.id || ''
         setActiveId(nextId)
         if (nextId) pageStateStorage.setItem(STORAGE_KEYS.activeSession, nextId)
         else pageStateStorage.removeItem(STORAGE_KEYS.activeSession)
         announceActiveSession(nextId)
       }
-      announceSessionsUpdated({ deletedIds: [session.id] })
-      notify(t('chat:chatHistoryPage.chatDeleted'))
+      announceSessionsUpdated({ deletedIds: ids })
+      setSelection(null)
+      await queryClient.invalidateQueries({ queryKey: ['session-trash'] })
+      notify(t('chat:trash.moved', { count: ids.length }), 'success', {
+        action: {
+          label: t('chat:chatHistoryPage.undo'),
+          onAction: () => {
+            void restoreCatalogSessions(ids)
+              .then(async () => {
+                announceSessionsUpdated()
+                await Promise.all([
+                  load(),
+                  queryClient.invalidateQueries({ queryKey: ['session-trash'] }),
+                ])
+                notify(t('chat:trash.restored'))
+              })
+              .catch((caught) => notify(String(caught), 'error'))
+          },
+        },
+      })
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
+    } finally {
+      setMoving(false)
     }
   }
 
@@ -401,17 +480,22 @@ export function ChatHistoryPage({
     return (
       <FeatureRow
         key={session.id}
+        data-selected={(selecting && selection.ids.has(session.id)) || undefined}
         data-history-session={session.id}
         data-current={active || undefined}
         aria-current={active || undefined}
         // 本设备当前会话：名称前 3px 石墨刻度（不用强调色，规格 6.1）。
         className={cn(
-          'chat-history-row group/row relative [&>div]:min-h-[54px] [&>div]:py-2 max-[650px]:[&>div]:min-h-14',
+          'chat-history-row group/row relative data-[selected]:bg-surface-active [&>div]:min-h-[54px] [&>div]:py-2 max-[650px]:[&>div]:min-h-14',
           active &&
             'after:absolute after:top-3.5 after:bottom-3.5 after:-left-3 after:w-[3px] after:rounded-r-[3px] after:bg-star max-[650px]:after:-left-2.5',
         )}
-        onOpen={() => openSession(session.id)}
-        openLabel={t('chat:chatHistoryPage.openChatNamed', { name })}
+        onOpen={selecting ? undefined : () => openSession(session.id)}
+        openLabel={
+          selecting
+            ? t('chat:trash.selectNamed', { name })
+            : t('chat:chatHistoryPage.openChatNamed', { name })
+        }
         name={
           <span className="chat-history-copy inline-flex max-w-full min-w-0 items-center gap-2">
             {session.unread && (
@@ -468,93 +552,112 @@ export function ChatHistoryPage({
         }
         status={<time dateTime={displayTime}>{relativeTime(displayTime, language)}</time>}
         actions={
-          <>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-pressed={Boolean(session.pinned)}
-              aria-label={
-                session.pinned ? t('chat:chatHistoryPage.unpin') : t('chat:chatHistoryPage.pin')
-              }
-              className={cn(
-                'size-7 text-content-muted transition-opacity max-[650px]:hidden pointer-coarse:hidden',
-                !session.pinned &&
-                  'opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100',
-              )}
-              onClick={() => void togglePin(session)}
-            >
-              {session.pinned ? <PinOff /> : <Pin />}
-            </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0 text-content-muted max-[650px]:size-11 pointer-coarse:size-11"
-                  aria-label={t('chat:chatHistoryPage.moreActionsForChat', {
-                    name,
-                  })}
-                >
-                  <MoreHorizontal size={16} />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-48">
-                <DropdownMenuItem className="min-h-11" onSelect={() => void renameSession(session)}>
-                  <Pencil />
-                  {t('chat:chatHistoryPage.renameChat')}
-                </DropdownMenuItem>
-                <DropdownMenuItem className="min-h-11" onSelect={() => void togglePin(session)}>
-                  {session.pinned ? <PinOff /> : <Pin />}
-                  {session.pinned ? t('chat:chatHistoryPage.unpin') : t('chat:chatHistoryPage.pin')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="min-h-11"
-                  onSelect={() =>
-                    void organizeSession(
-                      session,
-                      { archived: !session.archived },
-                      session.archived
-                        ? t('chat:chatHistoryPage.restored')
-                        : t('chat:chatHistoryPage.movedToArchive'),
-                    )
-                  }
-                >
-                  {session.archived ? <ArchiveRestore /> : <Archive />}
-                  {session.archived
-                    ? t('chat:chatHistoryPage.restore')
-                    : t('chat:chatHistoryPage.archive')}
-                </DropdownMenuItem>
-                {session.unread && (
+          selecting ? (
+            <label className="grid size-11 cursor-pointer place-items-center">
+              <Checkbox
+                aria-label={t('chat:trash.selectNamed', { name })}
+                checked={selection.ids.has(session.id)}
+                disabled={moving || session.streaming || Boolean(session.queue)}
+                onCheckedChange={() => toggleSelection(session.id)}
+              />
+            </label>
+          ) : (
+            <>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-pressed={Boolean(session.pinned)}
+                aria-label={
+                  session.pinned ? t('chat:chatHistoryPage.unpin') : t('chat:chatHistoryPage.pin')
+                }
+                className={cn(
+                  'size-7 text-content-muted transition-opacity max-[650px]:hidden pointer-coarse:hidden',
+                  !session.pinned &&
+                    'opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100',
+                )}
+                onClick={() => void togglePin(session)}
+              >
+                {session.pinned ? <PinOff /> : <Pin />}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 shrink-0 text-content-muted max-[650px]:size-11 pointer-coarse:size-11"
+                    aria-label={t('chat:chatHistoryPage.moreActionsForChat', {
+                      name,
+                    })}
+                  >
+                    <MoreHorizontal size={16} />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-48">
+                  <DropdownMenuItem
+                    className="min-h-11"
+                    onSelect={() => void renameSession(session)}
+                  >
+                    <Pencil />
+                    {t('chat:chatHistoryPage.renameChat')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem className="min-h-11" onSelect={() => void togglePin(session)}>
+                    {session.pinned ? <PinOff /> : <Pin />}
+                    {session.pinned
+                      ? t('chat:chatHistoryPage.unpin')
+                      : t('chat:chatHistoryPage.pin')}
+                  </DropdownMenuItem>
                   <DropdownMenuItem
                     className="min-h-11"
                     onSelect={() =>
                       void organizeSession(
                         session,
-                        { read: true },
-                        t('chat:chatHistoryPage.markedRead'),
+                        { archived: !session.archived },
+                        session.archived
+                          ? t('chat:chatHistoryPage.restored')
+                          : t('chat:chatHistoryPage.movedToArchive'),
                       )
                     }
                   >
-                    {t('chat:chatHistoryPage.markRead')}
+                    {session.archived ? <ArchiveRestore /> : <Archive />}
+                    {session.archived
+                      ? t('chat:chatHistoryPage.restore')
+                      : t('chat:chatHistoryPage.archive')}
                   </DropdownMenuItem>
-                )}
-                <DropdownMenuItem className="min-h-11" onSelect={() => void copyLink(session.id)}>
-                  <Link />
-                  {t('board:menu.copyLink')}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  variant="destructive"
-                  className="min-h-11"
-                  onSelect={() => void deleteSession(session)}
-                >
-                  <Trash2 />
-                  {t('chat:chatHistoryPage.deleteChat')}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </>
+                  {session.unread && (
+                    <DropdownMenuItem
+                      className="min-h-11"
+                      onSelect={() =>
+                        void organizeSession(
+                          session,
+                          { read: true },
+                          t('chat:chatHistoryPage.markedRead'),
+                        )
+                      }
+                    >
+                      {t('chat:chatHistoryPage.markRead')}
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem className="min-h-11" onSelect={() => void copyLink(session.id)}>
+                    <Link />
+                    {t('board:menu.copyLink')}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    className="min-h-11"
+                    disabled={
+                      !supportsTrash || moving || session.streaming || Boolean(session.queue)
+                    }
+                    onSelect={() => void deleteSessions([session.id], name)}
+                  >
+                    <Trash2 />
+                    {t('chat:chatHistoryPage.deleteChat')}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          )
         }
       />
     )
@@ -665,6 +768,25 @@ export function ChatHistoryPage({
                   <option value="created">{t('chat:chatHistoryPage.sortCreated')}</option>
                   <option value="title">{t('chat:chatHistoryPage.sortTitle')}</option>
                 </AppSelect>
+                {supportsTrash && (
+                  <SessionTrashDialog
+                    onRestored={() => {
+                      notify(t('chat:trash.restored'))
+                      void load()
+                    }}
+                  />
+                )}
+                {supportsTrash && !selecting && (
+                  <Button
+                    ref={bulkRef}
+                    className="max-[650px]:min-h-11"
+                    variant="outline"
+                    disabled={!total}
+                    onClick={() => setSelection({ key: selectionKey, ids: new Set() })}
+                  >
+                    {t('chat:trash.bulk')}
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -782,6 +904,44 @@ export function ChatHistoryPage({
         />
       }
     >
+      {selecting && (
+        <div
+          role="group"
+          aria-label={t('chat:trash.bulk')}
+          className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-stroke bg-solid py-2 max-[650px]:[&_button]:min-h-11"
+        >
+          <span role="status">{t('chat:trash.selected', { count: selectedIds.length })}</span>
+          <Button
+            ref={selectRef}
+            size="sm"
+            variant="outline"
+            disabled={moving}
+            onClick={() => {
+              const all =
+                displayed.length > 0 && displayed.every((row) => selection.ids.has(row.id))
+              setSelection({
+                key: selectionKey,
+                ids: all ? new Set() : new Set(displayed.map((row) => row.id)),
+              })
+            }}
+          >
+            {displayed.length > 0 && displayed.every((row) => selection.ids.has(row.id))
+              ? t('chat:trash.clear')
+              : t('chat:trash.selectMatches', { count: displayed.length })}
+          </Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={moving || !selectedIds.length}
+            onClick={() => void deleteSessions(selectedIds)}
+          >
+            {t('chat:trash.move')}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={moving} onClick={() => setSelection(null)}>
+            {t('common:ui.cancel')}
+          </Button>
+        </div>
+      )}
       {loading && !sessions.length ? (
         <PageState kind="loading" title={t('chat:chatHistoryPage.loadingChatHistory')} />
       ) : listError && !sessions.length ? (

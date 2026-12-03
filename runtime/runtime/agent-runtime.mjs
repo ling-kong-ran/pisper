@@ -27,6 +27,7 @@ import {
   comparePromptCacheShapes,
   promptCacheRuntime,
 } from './prompt-cache-diagnostics.mjs'
+import { SessionTrash } from '../services/session-trash.mjs'
 import { readJson, writeJsonAtomic } from '../storage/json-file.mjs'
 import { cleanupRemovedLocalEmbeddingData } from '../data-dir-migration.mjs'
 import { checkDataFiles } from '../services/startup-data-check.mjs'
@@ -909,7 +910,20 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         },
       })
     }
+    this.sessionTrash = new SessionTrash({
+      dataDir: this.dataDir,
+      lookup: (ids) => this.listSessions({ ids }),
+      busy: (id) =>
+        this.sessionRuntimeIsProtected(id, this.sessions.get(id)) ||
+        Boolean(this.sessionQueue?.summary(id)),
+      purge: (id) => this.deleteSession(id),
+      changed: (ids) => {
+        for (const id of ids) this.boardEvents?.touch(id)
+        this.boardEvents?.catalogChanged()
+      },
+    })
     this.sessionLifecycle = new SessionLifecycle({
+      isTrashed: (id) => this.sessionTrash.has(id),
       cwd: this.cwd,
       sessionDir: this.sessionDir,
       sessions: this.sessions,
@@ -1028,6 +1042,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     await attempt('legacyCleanup', () => cleanupRemovedLocalEmbeddingData(this.dataDir))
 
     stage('session-state')
+    await this.sessionTrash.init()
     // 只加载轻量状态；会话正文等用户真正请求列表或恢复会话时再读取。
     await attempt(
       'sessionState',
@@ -1148,6 +1163,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     if (features.bots)
       await attempt('rooms', () => this.rooms.init(), { files: ['pisper-rooms.json'] })
     await attempt('sideChats', () => this.sideChats.sweep())
+    void this.sessionTrash.sweep().catch(() => console.warn('Session trash cleanup will retry.'))
     this.startSessionRuntimeSweeper()
     this.startBotProactiveTimer()
     this.startModelListRefresh()
@@ -1391,6 +1407,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       try {
         this.evictIdleSessionRuntimes()
       } catch {}
+      void this.sessionTrash.sweep().catch(() => console.warn('Session trash cleanup will retry.'))
       void this.sideChats.sweep().catch(() => {
         // 后台清理失败可在下次扫描重试，不输出会话内容与个人路径。
         console.warn('Side chat cleanup failed; will retry later.')

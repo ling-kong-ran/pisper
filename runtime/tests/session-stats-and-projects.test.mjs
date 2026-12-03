@@ -112,7 +112,7 @@ test('sidebar and usage popover wire project context menu and session stats pane
     /<ChatHistoryPage[\s\S]*?notify=\{context\.notify\}[\s\S]*?requestConfirm=\{context\.requestConfirm\}[\s\S]*?requestText=\{context\.requestText\}/,
   )
   assert.match(history, /onSelect=\{\(\) => void renameSession\(session\)\}/)
-  assert.match(history, /onSelect=\{\(\) => void deleteSession\(session\)\}/)
+  assert.match(history, /onSelect=\{\(\) => void deleteSessions\(\[session\.id\], name\)\}/)
   assert.match(history, /chat:chatHistoryPage\.renameChat/)
   // 行菜单与动作抽成 SessionRowMenu / useSessionRowActions，侧栏与全部代理行共用（A3，规格 3.3“⋯ 菜单同侧栏行”）。
   assert.match(sidebar, /<SessionRowMenu\b/)

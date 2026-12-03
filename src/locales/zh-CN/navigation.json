@@ -55,7 +55,7 @@
   "appSidebar.projectNameUpdated": "项目名称已更新",
   "appSidebar.projectNameSaveFailed": "无法保存项目名称，请检查本地存储后重试。",
   "appSidebar.deleteProject": "删除项目",
-  "appSidebar.deleteProjectConfirm": "将删除「{project}」及其 {count} 个会话，删除后不可恢复。",
+  "appSidebar.deleteProjectConfirm": "将移除项目「{project}」并删除其中的 {count} 个会话。",
   "appSidebar.deleteProjectAction": "删除",
   "appSidebar.projectDeleted": "项目「{project}」已删除",
   "appSidebar.projectRemoved": "已移除项目「{project}」，目录与文件不受影响",

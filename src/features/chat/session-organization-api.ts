@@ -45,8 +45,28 @@ export function renameCatalogSession(id: string, name: string) {
   })
 }
 
-export function deleteCatalogSession(id: string) {
-  return apiJson(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export type TrashedSession = {
+  id: string
+  name: string
+  cwd: string
+  deletedAt: number
+  expiresAt: number
+}
+
+export function listSessionTrash() {
+  return apiJson<{ sessions: TrashedSession[] }>('/api/session-trash')
+}
+export function moveCatalogSessionsToTrash(ids: string[]) {
+  return apiJson<{ ids: string[] }>('/api/session-trash', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  })
+}
+export function restoreCatalogSessions(ids: string[]) {
+  return apiJson<{ ids: string[] }>('/api/session-trash/restore', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  })
 }
 
 export async function updateSessionOrganization(

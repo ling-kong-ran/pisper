@@ -117,6 +117,8 @@ const CAPABILITY_ROUTES = [
 ]
 
 export function requiredRuntimeFeature(pathname, method = 'GET') {
+  if (pathname === '/api/session-trash' || pathname === '/api/session-trash/restore')
+    return 'sessionTrash'
   // 工具目录和策略保存不依赖第三方插件 Worker，降级宿主仍需配置可用内置工具。
   if (pathname === '/api/plugins' && ['GET', 'PUT'].includes(method)) return ''
   return CAPABILITY_ROUTES.find(({ pattern }) => pattern.test(pathname))?.feature || ''
@@ -236,6 +238,13 @@ export function createApiHandler(
         const error = pisperError('not_found', 'request')
         sendJson(res, 404, { error: error.message, ...errorPayload(error) })
         return true
+      }
+      if (
+        match.params?.sessionId &&
+        runtime.sessionTrash?.has(match.params.sessionId) &&
+        !(req.method === 'DELETE' && match.path === '/api/sessions/:sessionId')
+      ) {
+        throw pisperError('not_found', 'session')
       }
       handlerContext = createHandlerContext({
         runtime,

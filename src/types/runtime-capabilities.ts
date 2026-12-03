@@ -39,6 +39,7 @@ export type RuntimeFeature =
   | 'workspaceFolderList'
   | 'inputInterrupt'
   | 'sessionActivityOrder'
+  | 'sessionTrash'
   | 'betaFeatures'
   | 'bots'
   | 'rooms.events'
@@ -109,6 +110,7 @@ const fullFeatures = {
   inputInterrupt: false,
   // 按最后操作入栈排序：旧 Runtime 没有 activityOrder、不认 opened，侧栏退回按修改时间排，打开会话也不上报。
   sessionActivityOrder: false,
+  sessionTrash: false,
   // 实验功能：旧 Runtime 没有这个接口，设置里不出现“实验功能”分区。
   betaFeatures: false,
   // Bots：旧 Runtime 没有这组接口。

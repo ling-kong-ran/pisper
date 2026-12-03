@@ -328,3 +328,56 @@ test('a chat message records activity before the run starts', async () => {
     ['prompt', 'chat-1'],
   ])
 })
+
+test('trash is atomic, survives restart, and purges only after 30 days', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-trash-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const first = freshRuntime(directory)
+  const a = await first.createSession('first', directory)
+  const b = await first.createSession('second', directory)
+  await patch(first, a.id, { archived: true, pinned: true })
+  const original = await first.findSessionInfo(a.id)
+  const bytes = await readFile(original.path)
+  const trash = first.sessionTrash
+  const now = Date.now()
+  trash.now = () => now
+  await assert.rejects(trash.move([a.id, 'missing']), { code: 'not_found' })
+  first.startingRuns.set(b.id, {})
+  await assert.rejects(trash.move([a.id, b.id]), { code: 'busy' })
+  first.startingRuns.delete(b.id)
+  assert.deepEqual(trash.list(), [])
+  const remove = sessionRuntimeRoutes.find(
+    (route) => route.method === 'DELETE' && route.path === '/api/sessions/:sessionId',
+  )
+  await remove.handler({
+    runtime: first,
+    params: { sessionId: a.id },
+    json: (status, value) => {
+      assert.equal(status, 200)
+      assert.deepEqual(value, { deleted: true, id: a.id })
+    },
+  })
+  await trash.move([a.id, b.id])
+  assert.deepEqual(await first.listSessions(), [])
+  assert.equal(await first.getExistingSession(a.id), null)
+  assert.deepEqual(await readFile(original.path), bytes)
+
+  const next = freshRuntime(directory)
+  await next.sessionTrash.init()
+  next.sessionMeta = JSON.parse(await readFile(next.sessionMetaPath, 'utf8'))
+  const deadline = now + 30 * 24 * 60 * 60 * 1000
+  next.sessionTrash.now = () => deadline - 1
+  await next.sessionTrash.sweep()
+  assert.equal(next.sessionTrash.list().length, 2)
+  await next.sessionTrash.restore([a.id])
+  const [restored] = await next.listSessions()
+  assert.equal(restored.id, a.id)
+  assert.equal(restored.archived, true)
+  assert.equal(restored.pinned, true)
+  next.sessionTrash.now = () => deadline
+  await assert.rejects(next.sessionTrash.restore([b.id]), { code: 'not_found' })
+  await next.sessionTrash.sweep()
+  assert.equal(await next.findSessionInfo(b.id), null)
+  assert.deepEqual(next.sessionTrash.list(), [])
+  assert.deepEqual(await readFile(original.path), bytes)
+})

@@ -55,7 +55,7 @@
   "appSidebar.projectNameUpdated": "Project name updated",
   "appSidebar.projectNameSaveFailed": "Could not save the project name. Check local storage and try again.",
   "appSidebar.deleteProject": "Delete project",
-  "appSidebar.deleteProjectConfirm": "This deletes \"{project}\" and its {count} chats. This cannot be undone.",
+  "appSidebar.deleteProjectConfirm": "Remove \"{project}\" and delete its {count} chats?",
   "appSidebar.deleteProjectAction": "Delete",
   "appSidebar.projectDeleted": "Project \"{project}\" deleted",
   "appSidebar.projectRemoved": "Removed project \"{project}\". Its folder and files are untouched.",

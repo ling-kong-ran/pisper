@@ -729,12 +729,36 @@ const routes = [
     },
   },
   {
+    method: 'GET',
+    path: '/api/session-trash',
+    handler({ runtime, json }) {
+      json(200, { sessions: runtime.sessionTrash.list() })
+    },
+  },
+  {
+    method: 'POST',
+    path: '/api/session-trash',
+    async handler({ runtime, body, json }) {
+      json(200, { ids: await runtime.sessionTrash.move((await body())?.ids) })
+    },
+  },
+  {
+    method: 'POST',
+    path: '/api/session-trash/restore',
+    async handler({ runtime, body, json }) {
+      json(200, { ids: await runtime.sessionTrash.restore((await body())?.ids) })
+    },
+  },
+  {
     method: 'DELETE',
     path: '/api/sessions/:sessionId',
     async handler({ runtime, params, json }) {
-      const deleted = await runtime.deleteSession(params.sessionId)
-      if (!deleted) json(404, errorBody(pisperError('not_found', 'session')))
-      else json(200, { deleted: true, id: params.sessionId })
+      // 临时侧聊有独立的 24 小时生命周期，不属于可恢复的会话目录。
+      if (runtime.sideChats?.isSideChat(params.sessionId)) {
+        if (!(await runtime.deleteSession(params.sessionId)))
+          throw pisperError('not_found', 'session')
+      } else await runtime.sessionTrash.move([params.sessionId])
+      json(200, { deleted: true, id: params.sessionId })
     },
   },
   {
