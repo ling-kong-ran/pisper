@@ -21,6 +21,7 @@ import type {
   SessionSummary,
 } from '@/types/chat'
 import { parseContextBreakdown } from './context-breakdown'
+import type { CompactionPreference, CompactionPreferenceInput } from './compaction-threshold'
 
 export type ApiRecord = EntityRecord
 export type QueuedInputResponse = ApiRecord & {
@@ -53,11 +54,7 @@ type MessagePageResponse = EntityRecord & {
 }
 type LiveSessionResponse = MessagePageResponse & { configurationBusy?: boolean }
 
-type CompactionPreferenceResponse = {
-  thresholdPercent: number
-  minPercent: number
-  maxPercent: number
-}
+type CompactionPreferenceResponse = CompactionPreference
 
 export type SessionTreeNode = {
   id: string
@@ -333,10 +330,13 @@ export const chatApi = {
 
   getConfig: ({ refresh = false } = {}) => fetchStartupQuery<ChatConfigResponse>('config', refresh),
 
-  updateCompactionPreference: (thresholdPercent: number) =>
+  getCompactionPreference: () =>
+    requestJson<CompactionPreferenceResponse>('/api/settings/compaction'),
+
+  updateCompactionPreference: (input: CompactionPreferenceInput) =>
     requestJson<CompactionPreferenceResponse>('/api/settings/compaction', {
       method: 'PATCH',
-      data: { thresholdPercent },
+      data: input,
     }),
 
   getLiveSession: (sessionId: string, options: HttpRequestOptions = {}) =>

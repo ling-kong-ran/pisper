@@ -1,11 +1,13 @@
 // 输入框的模型芯片（模型 · 思考强度）与弹层里的上下文用量、详细统计。
 import { useEffect, useRef, useState } from 'react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, ChevronsUpDown } from 'lucide-react'
 import type { I18nValues } from '@/app/i18n'
 import { useI18n } from '@/app/use-i18n'
 import { LevelSlider } from '@/components/app/LevelSlider'
 import { PopoverSheet } from '@/components/app/PopoverSheet'
+import { SegmentedControl } from '@/components/ui/segmented-control'
+import { Input } from '@/components/ui/input'
 import {
   Command,
   CommandEmpty,
@@ -20,6 +22,13 @@ import { compactModelName } from '@/lib/model-display'
 import { cn } from '@/lib/utils'
 import type { EntityRecord, ModelOption } from '@/types/chat'
 import { chatApi } from './chat-api'
+import {
+  compactionThresholdClamped,
+  compactionTriggerTokens,
+  type CompactionPreference,
+  type CompactionPreferenceInput,
+  type CompactionThresholdMode,
+} from './compaction-threshold'
 import { ContextBreakdownMeter, ContextCapacityBar } from './ContextBreakdownMeter'
 import { COMPOSER_PHONE_TARGET_CLASSES } from './focus-session-composer-bits'
 import { formatRunDuration } from './run-activity'
@@ -145,23 +154,42 @@ export function ContextUsageSection({
   sessionUsage?: EntityRecord | null
   model?: string
   availableModels?: ModelOption[]
-  onThresholdChange?: (thresholdPercent: number) => Promise<void> | void
+  onThresholdChange?: (
+    input: CompactionPreferenceInput | number,
+  ) => Promise<CompactionPreference | void> | void
 }) {
   const { t } = useI18n()
+  const queryClient = useQueryClient()
   const contextWindow = Number(usage?.contextWindow) || 0
   const compactAtPercent = usage?.compactAtPercent == null ? 80 : Number(usage.compactAtPercent)
   const currentThreshold = Number.isFinite(compactAtPercent) ? Math.round(compactAtPercent) : 80
-  const [draftThreshold, setDraftThreshold] = useState(currentThreshold)
+  const preferenceQuery = useQuery({
+    queryKey: ['settings', 'compaction'],
+    queryFn: () => chatApi.getCompactionPreference(),
+    staleTime: 30_000,
+  })
+  const preference = preferenceQuery.data
+  const preferenceMode: CompactionThresholdMode =
+    preference?.mode === 'tokens' ? 'tokens' : 'percent'
+  const preferencePercent = preference?.percent ?? currentThreshold
+  const preferenceTokens = preference?.tokens ?? 250_000
+  const [draftMode, setDraftMode] = useState<CompactionThresholdMode>(preferenceMode)
+  const [draftThreshold, setDraftThreshold] = useState(preferencePercent)
+  const [draftTokens, setDraftTokens] = useState(String(preferenceTokens))
   const [savingThreshold, setSavingThreshold] = useState(false)
   const [thresholdError, setThresholdError] = useState('')
-  const lastSavedThreshold = useRef(currentThreshold)
+  const lastSavedKey = useRef('')
   const thresholdSaveTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => {
     window.clearTimeout(thresholdSaveTimer.current)
-    setDraftThreshold(currentThreshold)
-    lastSavedThreshold.current = currentThreshold
-  }, [currentThreshold])
+    setDraftMode(preferenceMode)
+    setDraftThreshold(preferencePercent)
+    setDraftTokens(String(preferenceTokens))
+    lastSavedKey.current = preference
+      ? `${preference.mode}:${preference.percent}:${preference.tokens}`
+      : ''
+  }, [preference, preferenceMode, preferencePercent, preferenceTokens])
 
   useEffect(() => () => window.clearTimeout(thresholdSaveTimer.current), [])
 
@@ -199,21 +227,54 @@ export function ContextUsageSection({
         })
       : ''
 
+  const reserveTokens = preference?.summaryReserveTokens ?? 16_384
+  const percentTrigger = compactionTriggerTokens({
+    mode: 'percent',
+    percent: draftThreshold,
+    tokens: Number(draftTokens) || preferenceTokens,
+    contextWindow,
+    summaryReserveTokens: reserveTokens,
+  })
+  const tokenTrigger = compactionTriggerTokens({
+    mode: 'tokens',
+    percent: draftThreshold,
+    tokens: Number(draftTokens) || preferenceTokens,
+    contextWindow,
+    summaryReserveTokens: reserveTokens,
+  })
+  const tokensClamped = compactionThresholdClamped({
+    mode: 'tokens',
+    tokens: Number(draftTokens) || preferenceTokens,
+    contextWindow,
+    summaryReserveTokens: reserveTokens,
+  })
+
   // 保存压缩阈值：写回 Runtime；失败时保留草稿值并写出原因。
-  const saveThreshold = async (value: number) => {
-    const next = Math.min(95, Math.max(10, Math.round(value)))
-    setDraftThreshold(next)
-    if (!onThresholdChange || next === lastSavedThreshold.current) return
+  const savePreference = async (input: CompactionPreferenceInput) => {
+    const nextPercent =
+      input.percent ?? input.thresholdPercent ?? preference?.percent ?? draftThreshold
+    const nextTokens = input.tokens ?? preference?.tokens ?? Number(draftTokens)
+    const key = `${input.mode || draftMode}:${nextPercent}:${nextTokens}`
+    if (!onThresholdChange || key === lastSavedKey.current) return
     setSavingThreshold(true)
     setThresholdError('')
     try {
-      await onThresholdChange(next)
-      lastSavedThreshold.current = next
+      const saved = await onThresholdChange(input)
+      if (saved && typeof saved === 'object' && 'mode' in saved) {
+        queryClient.setQueryData(['settings', 'compaction'], saved)
+        lastSavedKey.current = `${saved.mode}:${saved.percent}:${saved.tokens}`
+      } else lastSavedKey.current = key
     } catch (error) {
       setThresholdError(error instanceof Error ? error.message : String(error))
     } finally {
       setSavingThreshold(false)
     }
+  }
+  const saveThreshold = async (value: number) => {
+    const next = Math.min(95, Math.max(10, Math.round(value)))
+    setDraftThreshold(next)
+    setDraftMode('percent')
+    await savePreference({ mode: 'percent', percent: next, thresholdPercent: next })
   }
   const scheduleThresholdSave = (value: number) => {
     window.clearTimeout(thresholdSaveTimer.current)
@@ -223,6 +284,12 @@ export function ContextUsageSection({
   const commitThreshold = (value: number) => {
     window.clearTimeout(thresholdSaveTimer.current)
     void saveThreshold(value)
+  }
+  const commitTokens = () => {
+    const parsed = Math.round(Number(draftTokens))
+    if (!Number.isFinite(parsed)) return
+    setDraftMode('tokens')
+    void savePreference({ mode: 'tokens', tokens: parsed })
   }
   const row = (label: string, value: string, key: string, title?: string) => (
     <div
@@ -299,25 +366,76 @@ export function ContextUsageSection({
             {compactionCapacityText && (
               <small className="text-content-muted">{compactionCapacityText}</small>
             )}
-            <div className="flex items-center justify-between font-medium text-content">
+            <div className="flex items-center justify-between gap-2 font-medium text-content">
               <span>{t('chat:focusSession.autoCompactionThreshold')}</span>
-              <output className="tabular-nums">{draftThreshold}%</output>
+              <output className="tabular-nums">
+                {draftMode === 'tokens'
+                  ? formatTokenCount(tokenTrigger)
+                  : t('chat:focusSession.compactionThresholdApprox', {
+                      percent: draftThreshold,
+                      tokens: formatTokenCount(percentTrigger),
+                    })}
+              </output>
             </div>
-            <Slider
-              min={10}
-              max={95}
-              step={1}
-              value={[draftThreshold]}
-              className="h-5 w-full"
-              aria-label={t('chat:focusSession.autoCompactionThreshold')}
-              valueText={`${draftThreshold}%`}
+            <SegmentedControl
+              size="sm"
+              value={draftMode}
+              aria-label={t('chat:focusSession.compactionThresholdMode')}
               disabled={savingThreshold}
-              onValueChange={([next]) => scheduleThresholdSave(next)}
-              onValueCommit={([next]) => commitThreshold(next)}
+              onValueChange={(next) => {
+                const mode = next as CompactionThresholdMode
+                setDraftMode(mode)
+                if (mode === 'tokens') commitTokens()
+                else void saveThreshold(draftThreshold)
+              }}
+              options={[
+                { value: 'percent', label: t('chat:focusSession.compactionModePercent') },
+                { value: 'tokens', label: t('chat:focusSession.compactionModeTokens') },
+              ]}
             />
+            {draftMode === 'tokens' ? (
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={preference?.minTokens ?? 16_000}
+                max={preference?.maxTokens ?? 10_000_000}
+                step={1000}
+                value={draftTokens}
+                aria-label={t('chat:focusSession.compactionThresholdTokens')}
+                disabled={savingThreshold}
+                onChange={(event) => setDraftTokens(event.target.value)}
+                onBlur={commitTokens}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    commitTokens()
+                  }
+                }}
+              />
+            ) : (
+              <Slider
+                min={10}
+                max={95}
+                step={1}
+                value={[draftThreshold]}
+                className="h-5 w-full"
+                aria-label={t('chat:focusSession.autoCompactionThreshold')}
+                valueText={`${draftThreshold}%`}
+                disabled={savingThreshold}
+                onValueChange={([next]) => scheduleThresholdSave(next)}
+                onValueCommit={([next]) => commitThreshold(next)}
+              />
+            )}
             <small className={thresholdError ? 'text-danger' : 'text-content-muted'}>
               {thresholdError ||
-                (savingThreshold ? t('chat:focusSession.savingCompactionThreshold') : '\u00a0')}
+                (savingThreshold
+                  ? t('chat:focusSession.savingCompactionThreshold')
+                  : draftMode === 'tokens' && tokensClamped
+                    ? t('chat:focusSession.compactionThresholdClamped', {
+                        tokens: formatTokenCount(tokenTrigger),
+                      })
+                    : '\u00a0')}
             </small>
           </div>
         </details>

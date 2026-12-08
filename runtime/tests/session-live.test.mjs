@@ -12,6 +12,7 @@ import {
   sessionTitleFromFirstMessage,
   waitForAgentMailbox,
 } from '../runtime/agent-runtime.mjs'
+import { normalizeCompactionThreshold } from '../runtime/compaction-policy.mjs'
 import { classifyTeamTaskError } from '../services/team-workflow.mjs'
 import { parseBoardViewQuery } from '../http/routes/board.mjs'
 import { sessionRuntimeRoutes } from '../http/routes/sessions-runtime.mjs'
@@ -1488,16 +1489,31 @@ test('compaction threshold defaults to 80% and persists valid updates', async (t
   const runtime = new AgentRuntimeService({ cwd: directory, dataDir: directory })
 
   assert.equal(runtime.getCompactionPreference().thresholdPercent, 90)
+  assert.equal(runtime.getCompactionPreference().mode, 'percent')
   assert.deepEqual(await runtime.updateCompactionPreference({ thresholdPercent: 72 }), {
+    mode: 'percent',
+    percent: 72,
+    tokens: 250_000,
     thresholdPercent: 72,
     minPercent: 10,
     maxPercent: 95,
+    minTokens: 16_000,
+    maxTokens: 10_000_000,
+    summaryReserveTokens: 16_384,
   })
-  assert.equal(
-    JSON.parse(await readFile(join(directory, 'pisper.json'), 'utf8')).compactionThresholdPercent,
-    72,
-  )
+  const stored = JSON.parse(await readFile(join(directory, 'pisper.json'), 'utf8'))
+  assert.equal(stored.compactionThresholdPercent, 72)
+  assert.deepEqual(stored.compactionThreshold, { mode: 'percent', percent: 72, tokens: 250_000 })
   await assert.rejects(runtime.updateCompactionPreference({ thresholdPercent: 99 }), /10-95%/)
+
+  const absolute = await runtime.updateCompactionPreference({ mode: 'tokens', tokens: 250_000 })
+  assert.equal(absolute.mode, 'tokens')
+  assert.equal(absolute.tokens, 250_000)
+  assert.equal(absolute.thresholdPercent, 72)
+  runtime.applyCompactionThreshold(normalizeCompactionThreshold(80))
+  assert.equal(runtime.getCompactionPreference().mode, 'percent')
+  assert.equal(runtime.getCompactionPreference().percent, 80)
+  assert.equal(runtime.compactionThresholdPercent, 80)
 })
 
 test('session messages are returned newest-first by bounded cursor pages', async (t) => {

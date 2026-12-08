@@ -9,6 +9,7 @@ import { pickSystemDirectory } from '@/lib/pick-system-directory'
 import type { SessionStateUpdate } from '@/lib/session-state'
 import type { ModelOption, SessionState, SessionSummary } from '@/types/chat'
 import { chatApi } from './chat-api'
+import { compactionTriggerTokens, type CompactionPreferenceInput } from './compaction-threshold'
 import { chatErrorMessage } from './chat-errors'
 import { announceSessionsUpdated } from './events'
 import { sessionRuntimeSelections } from './session-runtime-selections'
@@ -122,6 +123,8 @@ export function useSessionCommands({
           compaction: result.compaction || null,
           contextUsage: result.contextUsage || null,
         })
+        // 压缩期间排进来的消息会在服务端接着开一轮；立刻读 /live，运行中就交给轮询。
+        void syncLiveSession(sessionId)
         notify(t('chat:chatPage.contextCompacted'))
       } catch (error) {
         await syncLiveSession(sessionId).catch(() => {})
@@ -133,26 +136,36 @@ export function useSessionCommands({
 
   // 更新全局压缩阈值：调运行时偏好并批量回写所有会话的压缩预算。
   const setCompactionThreshold = useCallback(
-    async (thresholdPercent: number) => {
-      const preference = await chatApi.updateCompactionPreference(thresholdPercent)
+    async (input: CompactionPreferenceInput | number) => {
+      const preference = await chatApi.updateCompactionPreference(
+        typeof input === 'number' ? { thresholdPercent: input } : input,
+      )
       const states = Object.fromEntries(
         Object.entries(sessionStatesRef.current).map(([sessionId, state]) => {
           const contextWindow = Number(state.contextUsage?.contextWindow) || 0
           if (!contextWindow) return [sessionId, state]
+          const compactAtTokens = compactionTriggerTokens({
+            mode: preference.mode,
+            percent: preference.percent,
+            tokens: preference.tokens,
+            contextWindow,
+            summaryReserveTokens: preference.summaryReserveTokens,
+          })
           return [
             sessionId,
             {
               ...state,
               contextUsage: {
                 ...state.contextUsage,
-                compactAtPercent: preference.thresholdPercent,
-                compactAtTokens: Math.floor((contextWindow * preference.thresholdPercent) / 100),
+                compactAtPercent: (compactAtTokens / contextWindow) * 100,
+                compactAtTokens,
               },
             },
           ]
         }),
       )
       replaceSessionStates(states)
+      return preference
     },
     [replaceSessionStates, sessionStatesRef],
   )

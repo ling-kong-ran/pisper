@@ -3,13 +3,20 @@ import test from 'node:test'
 import {
   COMPACTION_SUMMARY_RESERVE_TOKENS,
   DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+  MIN_COMPACTION_THRESHOLD_TOKENS,
+  compactionTriggerTokens,
   createCompactionSettingsManager,
   dedupeKeptReads,
   effectiveCompactionSettings,
   installTurnBoundaryCompaction,
+  normalizeCompactionThreshold,
   normalizeCompactionThresholdPercent,
   pisperCompactionExtension,
 } from '../runtime/compaction-policy.mjs'
+import {
+  compactionThresholdClamped,
+  compactionTriggerTokens as displayedTriggerTokens,
+} from '../../src/features/chat/compaction-threshold.ts'
 
 test('context windows use the configured percentage with a 90% default', () => {
   const base = { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 }
@@ -27,6 +34,60 @@ test('context windows use the configured percentage with a 90% default', () => {
   assert.equal(normalizeCompactionThresholdPercent(49), 49)
   assert.equal(normalizeCompactionThresholdPercent(96), 95)
   assert.equal(normalizeCompactionThresholdPercent('invalid'), 90)
+})
+
+test('absolute token thresholds trigger at that count and clamp to the summary reserve', () => {
+  const base = { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 }
+  const tokens = { mode: 'tokens', percent: 90, tokens: 250_000 }
+  // 窗口够大时按 250k 触发，不再按 90% 折算。
+  assert.equal(compactionTriggerTokens(tokens, 1_000_000), 250_000)
+  assert.equal(effectiveCompactionSettings(base, 1_000_000, tokens).reserveTokens, 750_000)
+  assert.equal(compactionTriggerTokens(tokens, 272_000), 250_000)
+  // 窗口装不下 250k 加摘要预留时，收紧到「窗口 − 预留」，避免永远不触发或挤掉摘要。
+  const smallWindow = 128_000
+  const clamped = smallWindow - COMPACTION_SUMMARY_RESERVE_TOKENS
+  assert.equal(compactionTriggerTokens(tokens, smallWindow), clamped)
+  assert.equal(
+    effectiveCompactionSettings(base, smallWindow, tokens).reserveTokens,
+    COMPACTION_SUMMARY_RESERVE_TOKENS,
+  )
+  assert.equal(
+    normalizeCompactionThreshold({ mode: 'tokens', tokens: 1_000 }).tokens,
+    MIN_COMPACTION_THRESHOLD_TOKENS,
+  )
+  assert.equal(
+    compactionTriggerTokens({ mode: 'tokens', tokens: 1_000 }, 1_000_000),
+    MIN_COMPACTION_THRESHOLD_TOKENS,
+  )
+  // 只有旧的百分比数字时，触发线仍是窗口 × 百分比。
+  assert.equal(normalizeCompactionThreshold(72).mode, 'percent')
+  assert.equal(normalizeCompactionThreshold(72).percent, 72)
+  assert.equal(compactionTriggerTokens(72, 200_000), 144_000)
+  assert.equal(effectiveCompactionSettings(base, 200_000, 72).reserveTokens, 56_000)
+  assert.equal(
+    effectiveCompactionSettings(base, 200_000, { mode: 'percent', percent: 75, tokens: 250_000 })
+      .reserveTokens,
+    50_000,
+  )
+  for (const contextWindow of [128_000, 272_000, 1_000_000]) {
+    const trigger = displayedTriggerTokens({
+      mode: 'tokens',
+      percent: 90,
+      tokens: 250_000,
+      contextWindow,
+      summaryReserveTokens: COMPACTION_SUMMARY_RESERVE_TOKENS,
+    })
+    assert.equal(trigger, compactionTriggerTokens(tokens, contextWindow))
+    assert.equal(
+      compactionThresholdClamped({
+        mode: 'tokens',
+        tokens: 250_000,
+        contextWindow,
+        summaryReserveTokens: COMPACTION_SUMMARY_RESERVE_TOKENS,
+      }),
+      250_000 > contextWindow - COMPACTION_SUMMARY_RESERVE_TOKENS,
+    )
+  }
 })
 
 test('session settings manager exposes the adaptive threshold and preserves method bindings', () => {

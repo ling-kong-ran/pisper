@@ -695,6 +695,7 @@ export class StreamProjection {
     coordination,
     settingsManager,
     modelRuntime,
+    compactionThreshold,
     compactionThresholdPercent,
     findSessionInfo,
     openStoredSession,
@@ -724,6 +725,7 @@ export class StreamProjection {
     this.coordination = coordination || { revision: () => 0, projection: () => null }
     this.settingsManager = settingsManager
     this.modelRuntime = modelRuntime
+    this.compactionThreshold = compactionThreshold
     this.compactionThresholdPercent = compactionThresholdPercent
     this.findSessionInfo = findSessionInfo
     this.openStoredSession = openStoredSession
@@ -1077,6 +1079,11 @@ export class StreamProjection {
     return this.withThinkingDurations(id, this.withGeneratedAssets(id, messages))
   }
 
+  // 新装配传完整阈值（百分比或绝对 token）；旧测试只传百分比 getter。
+  compactionSettingsThreshold() {
+    return this.compactionThreshold?.() ?? this.compactionThresholdPercent?.()
+  }
+
   // 上下文用量装饰：补充压缩阈值、压缩触发点等前端展示字段。
   decorateContextUsage(raw, compaction = null) {
     const contextWindow = optionalTokenCount(raw?.contextWindow)
@@ -1098,7 +1105,7 @@ export class StreamProjection {
         keepRecentTokens: 20_000,
       },
       contextWindow,
-      this.compactionThresholdPercent(),
+      this.compactionSettingsThreshold(),
     )
     const compactAtTokens = settings.enabled
       ? Math.max(0, contextWindow - Math.max(0, Number(settings.reserveTokens) || 0))
@@ -1122,7 +1129,7 @@ export class StreamProjection {
       session,
       session.model,
       compaction,
-      this.compactionThresholdPercent(),
+      this.compactionSettingsThreshold(),
       ...messageToken(messages),
     ]
     return this.cache.contextUsage(key, token, () => {

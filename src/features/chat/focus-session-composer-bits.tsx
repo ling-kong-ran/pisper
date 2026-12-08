@@ -201,6 +201,7 @@ function WorkspaceRows({
 function RunTrayRow({
   streaming,
   compacting,
+  queuedDuringCompaction = false,
   startedAt,
   lastActivityAt,
   stopping,
@@ -208,6 +209,7 @@ function RunTrayRow({
 }: {
   streaming?: boolean
   compacting: boolean
+  queuedDuringCompaction?: boolean
   startedAt?: string | null
   lastActivityAt?: string | null
   stopping: boolean
@@ -226,9 +228,11 @@ function RunTrayRow({
         ) : (
           <StatusGlyph status={stalled ? 'failed' : 'run'} className="size-4" />
         )}
-        <span className={cn('shrink-0 text-content', stalled && 'text-st-fail')}>
+        <span className={cn('min-w-0 truncate text-content', stalled && 'text-st-fail')}>
           {compacting
-            ? t('chat:focusSession.compactingContext')
+            ? queuedDuringCompaction
+              ? t('chat:focusSession.queuedUntilCompaction')
+              : t('chat:focusSession.compactingContext')
             : stalled
               ? t('chat:focusSession.runStalled')
               : t('chat:focusSession.running')}
@@ -323,6 +327,7 @@ export function ComposerTray({
         <RunTrayRow
           streaming={streaming}
           compacting={compacting}
+          queuedDuringCompaction={compacting && queuedInputs.length > 0}
           startedAt={startedAt}
           lastActivityAt={lastActivityAt}
           stopping={stopping}

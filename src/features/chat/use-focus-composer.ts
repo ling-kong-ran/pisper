@@ -177,6 +177,10 @@ export function useFocusComposer({
     event.preventDefault()
     if (pendingSubmissionRef.current || stopping || selection.preparingAttachments?.length) return
     if (!value.trim() && !selection.attachments.length && !invocation) return
+    // 手动压缩没有正在跑的回合，但上下文正在被改写：按排队收下，压缩结束后再开一轮。
+    const queueForCompaction = Boolean(
+      !streaming && onQueue && (compaction?.active || compactingManually),
+    )
     if (streaming && ((!value.trim() && !selection.attachments.length) || !onQueue)) return
     const identity = {}
     const originSession = sessionId
@@ -200,11 +204,12 @@ export function useFocusComposer({
       pendingSubmissionRef.current = null
     }
     setSubmitError('')
-    if (streaming) setQueueing(true)
+    if (streaming || queueForCompaction) setQueueing(true)
     else setSubmitting(true)
     try {
-      if (streaming) {
-        if (await onQueue?.(value, selection.attachments, runningBehavior, accept)) accept()
+      if (streaming || queueForCompaction) {
+        const behavior = queueForCompaction ? 'followUp' : runningBehavior
+        if (await onQueue?.(value, selection.attachments, behavior, accept)) accept()
         return
       }
       const pendingGoalPause = goalPausePromiseRef.current

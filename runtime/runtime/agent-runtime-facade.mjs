@@ -69,8 +69,12 @@ import { ATTACHMENT_MARKER, isInternalParentMessage } from './stream-projection.
 import { projectAgentTranscript } from './agent-transcript.mjs'
 import { sessionInputQueueSnapshot } from './session-input-queue.mjs'
 import {
+  COMPACTION_SUMMARY_RESERVE_TOKENS,
   MAX_COMPACTION_THRESHOLD_PERCENT,
+  MAX_COMPACTION_THRESHOLD_TOKENS,
   MIN_COMPACTION_THRESHOLD_PERCENT,
+  MIN_COMPACTION_THRESHOLD_TOKENS,
+  normalizeCompactionThreshold,
   normalizeCompactionThresholdPercent,
 } from './compaction-policy.mjs'
 import {
@@ -683,12 +687,52 @@ export class AgentRuntimeFacade {
     throw pisperError(admission.timedOut ? 'timeout' : 'cancelled', 'session')
   }
 
+  // 手动压缩没有正在跑的回合，但上下文正在被改写：这时开新的一轮会和摘要抢同一个会话。
+  // 只在「压缩中、且没有真正的运行」时排队；运行中的自动压缩仍走原来的 busy / followUp。
+  compactionAcceptsQueue(sessionId) {
+    if (!sessionId || this.startingRuns.has(sessionId)) return false
+    const resident = this.sessions.get(sessionId)
+    if (this.sessionLifecycle.sessionEngineRunIsActive(sessionId, resident)) return false
+    return Boolean(this.liveSessions.get(sessionId)?.compaction?.active)
+  }
+
+  async queuePromptDuringCompaction(sessionId, options) {
+    const message = typeof options.message === 'string' ? options.message : ''
+    const queued = await this.queueSessionMessage(sessionId, {
+      message,
+      attachments: options.attachments,
+      behavior: 'followUp',
+    })
+    // /api/chat 在调用前已经 startRun：补一帧终态，避免客户端把干净结束当成流中断。
+    options.send?.('queue_update', {
+      queuedInputs: queued.queuedInputs,
+      queueRevision: queued.queueRevision,
+    })
+    options.send?.('done', {
+      sessionId,
+      queued: true,
+      text: '',
+      queuedInputs: queued.queuedInputs,
+      queueRevision: queued.queueRevision,
+    })
+    return { queued: true, sessionId, ...queued }
+  }
+
   async streamPromptTimed(options) {
     // 受理即算运行中：装配运行时、选工具等准备工作可能要几秒（新会话首轮、MCP 连接），这段时间里
     // 会话列表、看板、/messages 与 /live 都要报告“在跑”，否则别处打开会话会读到“空页、未运行”。
     // 同一会话的第二次 prompt 在准备阶段就拒绝，不再两轮并发装配。
     const requestedId = typeof options.sessionId === 'string' ? options.sessionId : ''
     if (this.sessionTrash?.has(requestedId)) throw pisperError('not_found', 'session')
+    const message = typeof options.message === 'string' ? options.message : ''
+    // 内部续写（目标、团队）不是用户在压缩时发出的那句话，不能塞进压缩后的队列。
+    if (
+      requestedId &&
+      !isInternalParentMessage(message) &&
+      this.compactionAcceptsQueue(requestedId)
+    ) {
+      return this.queuePromptDuringCompaction(requestedId, options)
+    }
     const resident = this.sessions.get(requestedId)
     if (
       requestedId &&
@@ -697,7 +741,6 @@ export class AgentRuntimeFacade {
           this.sessionLifecycle.sessionEngineRunIsActive(requestedId, resident)))
     )
       throw pisperError('busy', 'session')
-    const message = typeof options.message === 'string' ? options.message : ''
     const controller = new AbortController()
     const starting = {
       id: requestedId,
@@ -1058,6 +1101,7 @@ export class AgentRuntimeFacade {
     // 最后一次工具调用之后说的话：Bot 拿它当回复，不把中间每一步的旁白拼进去。
     let finalText = ''
     const assetIds = new Set()
+    let queuedDuringCompaction = false
     await this.streamPrompt({
       sessionId: id,
       message,
@@ -1070,6 +1114,7 @@ export class AgentRuntimeFacade {
       unattended,
       send: (event, data) => {
         if ((event === 'meta' || event === 'done') && data?.sessionId) actualId = data.sessionId
+        if (event === 'done' && data?.queued) queuedDuringCompaction = true
         if (event === 'text_delta') {
           text += data?.delta || ''
           finalText += data?.delta || ''
@@ -1080,6 +1125,19 @@ export class AgentRuntimeFacade {
         onEvent?.(event, data)
       },
     })
+    // 压缩期间收下的是排队，不是这一轮的回复。不要把上一条助手消息当成这次的结果。
+    if (queuedDuringCompaction) {
+      return {
+        sessionId: actualId,
+        text: '',
+        finalText: '',
+        queued: true,
+        cwd: this.sessions.get(actualId)?.cwd || this.sessionMeta[actualId]?.cwd || this.cwd,
+        model: '',
+        assets: [],
+        error: '',
+      }
+    }
     if (!text.trim()) {
       const messages = await this.getSessionMessages(actualId)
       text = [...messages].reverse().find((item) => item.role === 'agent')?.text || ''
@@ -1164,10 +1222,19 @@ export class AgentRuntimeFacade {
   }
 
   getCompactionPreference() {
+    const threshold =
+      this.compactionThreshold || normalizeCompactionThreshold(this.compactionThresholdPercent)
     return {
-      thresholdPercent: this.compactionThresholdPercent,
+      mode: threshold.mode,
+      percent: threshold.percent,
+      tokens: threshold.tokens,
+      // 旧前端只读这个字段，并按它当百分比滑条。
+      thresholdPercent: threshold.percent,
       minPercent: MIN_COMPACTION_THRESHOLD_PERCENT,
       maxPercent: MAX_COMPACTION_THRESHOLD_PERCENT,
+      minTokens: MIN_COMPACTION_THRESHOLD_TOKENS,
+      maxTokens: MAX_COMPACTION_THRESHOLD_TOKENS,
+      summaryReserveTokens: COMPACTION_SUMMARY_RESERVE_TOKENS,
     }
   }
 
@@ -1548,6 +1615,8 @@ export class AgentRuntimeFacade {
     })
       .then((result) => {
         settleStart(result?.error || '')
+        // 压缩期间先排队：回复要等压缩结束后的那一轮，不能把空文本发回聊天。
+        if (result?.queued) return undefined
         return this.notifyBotChat(source, botReplyText(bot.name, result))
       })
       .catch((error) => {
@@ -2604,25 +2673,47 @@ export class AgentRuntimeFacade {
   }
 
   async updateCompactionPreference(input) {
-    const requested = Number(input?.thresholdPercent)
-    if (
-      !Number.isFinite(requested) ||
-      requested < MIN_COMPACTION_THRESHOLD_PERCENT ||
-      requested > MAX_COMPACTION_THRESHOLD_PERCENT
-    ) {
-      throw pisperError(
-        'invalid',
-        'config',
-        `compaction threshold must be ${MIN_COMPACTION_THRESHOLD_PERCENT}-${MAX_COMPACTION_THRESHOLD_PERCENT}%`,
-      )
+    const current =
+      this.compactionThreshold || normalizeCompactionThreshold(this.compactionThresholdPercent)
+    const requestedMode = input?.mode
+    const hasMode = requestedMode === 'percent' || requestedMode === 'tokens'
+    const hasPercent = input?.percent != null || input?.thresholdPercent != null
+    const hasTokens = input?.tokens != null
+    if (!hasMode && !hasPercent && !hasTokens) {
+      throw pisperError('invalid', 'config', 'compaction threshold is required')
     }
-    const thresholdPercent = normalizeCompactionThresholdPercent(requested)
+    // 只带 thresholdPercent 的旧前端：写百分比，并回到百分比模式（它没有绝对值控件）。
+    const legacyPercentOnly = !hasMode && hasPercent && !hasTokens
+    let percent = current.percent
+    if (hasPercent) {
+      const requested = Number(input.percent ?? input.thresholdPercent)
+      if (
+        !Number.isFinite(requested) ||
+        requested < MIN_COMPACTION_THRESHOLD_PERCENT ||
+        requested > MAX_COMPACTION_THRESHOLD_PERCENT
+      ) {
+        throw pisperError(
+          'invalid',
+          'config',
+          `compaction threshold must be ${MIN_COMPACTION_THRESHOLD_PERCENT}-${MAX_COMPACTION_THRESHOLD_PERCENT}%`,
+        )
+      }
+      percent = normalizeCompactionThresholdPercent(requested)
+    }
+    // 绝对值低于下限会每轮都压缩：收进下限，不把整个保存打回去。
+    const tokens = hasTokens ? normalizeCompactionThreshold(input).tokens : current.tokens
+    const threshold = {
+      mode: legacyPercentOnly ? 'percent' : hasMode ? requestedMode : current.mode,
+      percent,
+      tokens,
+    }
     const appConfig = await readJson(this.appConfigPath, {})
     await writeJsonAtomic(this.appConfigPath, {
       ...appConfig,
-      compactionThresholdPercent: thresholdPercent,
+      compactionThresholdPercent: threshold.percent,
+      compactionThreshold: threshold,
     })
-    this.compactionThresholdPercent = thresholdPercent
+    this.applyCompactionThreshold(threshold)
     this.sessionContextUsageCache.clear()
     this.streamProjection.invalidateAllUsage()
     return this.getCompactionPreference()

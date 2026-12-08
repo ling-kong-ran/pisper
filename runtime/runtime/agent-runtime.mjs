@@ -170,7 +170,7 @@ import {
   DEFAULT_COMPACTION_THRESHOLD_PERCENT,
   createCompactionSettingsManager,
   installTurnBoundaryCompaction,
-  normalizeCompactionThresholdPercent,
+  normalizeCompactionThreshold,
   pisperCompactionExtension,
 } from './compaction-policy.mjs'
 import {
@@ -677,7 +677,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     this.sessionContextUsageCache = new Map()
     this.modelRuntime = null
     this.settingsManager = null
-    this.compactionThresholdPercent = DEFAULT_COMPACTION_THRESHOLD_PERCENT
+    this.compactionThreshold = normalizeCompactionThreshold(DEFAULT_COMPACTION_THRESHOLD_PERCENT)
+    this.compactionThresholdPercent = this.compactionThreshold.percent
     this.betaFeatureFlags = {}
     this.betaFeatureWrite = Promise.resolve()
     this.sessionMeta = {}
@@ -745,7 +746,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       agentDir: this.dataDir,
       getModelRuntime: () => this.modelRuntime,
       getSettingsManager: () => this.settingsManager,
-      getCompactionThresholdPercent: () => this.compactionThresholdPercent,
+      // 子代理与会话用同一份阈值（百分比或绝对 token），换模型时按那个窗口再折算。
+      getCompactionThresholdPercent: () => this.compactionThreshold,
       createSession: (options) =>
         createSessionWithTransientStreamRetry(createAgentSession, options),
       createResourceLoader: ({ cwd: childCwd, appendSystemPrompt, skillPaths }) =>
@@ -854,6 +856,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       },
       settingsManager: () => this.settingsManager,
       modelRuntime: () => this.modelRuntime,
+      compactionThreshold: () => this.compactionThreshold,
       compactionThresholdPercent: () => this.compactionThresholdPercent,
       findSessionInfo: (id) => this.findSessionInfo(id),
       openStoredSession: (path) => this.openStoredSession(path),
@@ -1022,6 +1025,12 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     })
   }
 
+  // 百分比字段始终与对象里的 percent 对齐：旧读者仍看 compactionThresholdPercent。
+  applyCompactionThreshold(threshold) {
+    this.compactionThreshold = threshold
+    this.compactionThresholdPercent = threshold.percent
+  }
+
   async init(options = {}) {
     const startup = prepareRuntimeInitialization(this, options)
     const { stage, attempt } = startup
@@ -1071,8 +1080,11 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       'appConfig',
       async () => {
         const appConfig = await readJson(this.appConfigPath, {})
-        this.compactionThresholdPercent = normalizeCompactionThresholdPercent(
-          appConfig.compactionThresholdPercent,
+        // 旧配置只有 compactionThresholdPercent；新配置以 compactionThreshold 为准，百分比字段仍写回。
+        this.applyCompactionThreshold(
+          normalizeCompactionThreshold(
+            appConfig.compactionThreshold ?? appConfig.compactionThresholdPercent,
+          ),
         )
         this.betaFeatureFlags = normalizeStoredBetaFlags(appConfig.betaFeatures)
       },
@@ -2426,7 +2438,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     const sessionSettingsManager = createCompactionSettingsManager(
       this.settingsManager,
       () => runtimeSession?.model?.contextWindow,
-      () => this.compactionThresholdPercent,
+      () => this.compactionThreshold,
     )
     const { session, modelFallbackMessage } = await createAgentSession({
       cwd: toolCwd,

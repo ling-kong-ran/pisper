@@ -3058,7 +3058,8 @@ impl App {
                 self.clear_input();
                 Action::None
             }
-            _ if self.is_streaming() => {
+            // 压缩没有正在跑的回合，但上下文正在被改写：先排队，压缩结束后由服务端开一轮。
+            _ if self.is_streaming() || self.compacting_context => {
                 let requested_tool = self.requested_tool(&message);
                 let attachments = std::mem::take(&mut self.attachments);
                 self.clear_input();
@@ -6315,6 +6316,18 @@ mod tests {
             tool.agent.as_ref().unwrap()["canonicalName"],
             "log-analysis"
         );
+    }
+
+    /// 压缩进行中提交的消息同样排队，而不是再开一轮。
+    #[test]
+    fn messages_submitted_during_compaction_are_queued() {
+        let mut app = test_app(Vec::new());
+        app.begin_context_compaction();
+        app.set_input("while compacting");
+        assert!(matches!(
+            app.submit_action(),
+            Action::QueueInput { message } if message == "while compacting"
+        ));
     }
 
     /// 验证运行中提交的消息进入运行时队列（QueueInput），队列清空后不再有挂起动作。

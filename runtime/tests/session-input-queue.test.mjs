@@ -215,6 +215,60 @@ async function sdkQueue(t) {
   return { runtime, session, events, enqueue }
 }
 
+test('messages sent during manual compaction queue and run after it finishes', async (t) => {
+  const { runtime, session } = await sdkQueue(t)
+  session._isAgentRunActive = false
+  runtime.liveSessions.set(session.sessionId, { streaming: false, queuedInputs: [] })
+  let releaseCompact
+  const gate = new Promise((resolve) => {
+    releaseCompact = resolve
+  })
+  session.compact = async () => {
+    await gate
+    return { tokensBefore: 1_000, estimatedTokensAfter: 200 }
+  }
+  runtime.getOrCreateSession = async () => runtime.sessions.get(session.sessionId)
+  const compacting = runtime.compactSession(session.sessionId)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(runtime.liveSessions.get(session.sessionId).compaction.active, true)
+
+  const queued = await runtime.queueSessionMessage(session.sessionId, {
+    message: 'after compact',
+    behavior: 'steer',
+  })
+  assert.equal(queued.queued, true)
+  assert.equal(queued.behavior, 'followUp')
+  assert.ok(queued.inputId)
+  assert.equal(session.isStreaming, false)
+  assert.equal(session.agent.followUpQueue.messages.length, 1)
+
+  const events = []
+  const fromChat = await runtime.streamPrompt({
+    sessionId: session.sessionId,
+    message: 'from the composer',
+    send: (event, data) => events.push({ event, data }),
+  })
+  assert.equal(fromChat.queued, true)
+  assert.equal(events.at(-1).event, 'done')
+  assert.equal(events.at(-1).data.queued, true)
+  assert.equal(runtime.startingRuns.has(session.sessionId), false)
+  assert.equal(session.agent.followUpQueue.messages.length, 2)
+
+  const started = []
+  runtime.streamPrompt = async (options) => {
+    started.push(options)
+  }
+  releaseCompact()
+  const result = await compacting
+  assert.equal(result.compaction.status, 'completed')
+  assert.equal(result.compaction.active, false)
+  assert.equal(started.length, 1)
+  assert.equal(started[0].sessionId, session.sessionId)
+  assert.equal(started[0].message, 'after compact')
+  assert.equal(session.agent.followUpQueue.messages.length, 1)
+  assert.match(session.agent.followUpQueue.messages[0].content[0].text, /from the composer/)
+})
+
 test('withdrawal removes only the selected duplicate and preserves both queue modes and attachments', async (t) => {
   const { runtime, session, enqueue, events } = await sdkQueue(t)
   const attachments = [

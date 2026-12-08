@@ -9,6 +9,11 @@ export const DEFAULT_COMPACTION_THRESHOLD_PERCENT = 90
 // 再高会挤掉摘要响应所需的预留 token。
 export const MIN_COMPACTION_THRESHOLD_PERCENT = 10
 export const MAX_COMPACTION_THRESHOLD_PERCENT = 95
+// 绝对值模式的默认与边界。下限 16k：再低会让短回合也触发压缩。
+// 上限只约束存盘值；真正的触发线还会再按当前模型窗口收紧。
+export const DEFAULT_COMPACTION_THRESHOLD_TOKENS = 250_000
+export const MIN_COMPACTION_THRESHOLD_TOKENS = 16_000
+export const MAX_COMPACTION_THRESHOLD_TOKENS = 10_000_000
 // 摘要响应的预留 token：压缩时不能把上下文窗口全部占满，否则摘要无法生成。
 export const COMPACTION_SUMMARY_RESERVE_TOKENS = 16_384
 
@@ -32,18 +37,66 @@ export function normalizeCompactionThresholdPercent(
   )
 }
 
-// 计算有效压缩设置：由阈值百分比反推预留 token（窗口余量），
-// 未显式配置时兜底使用默认预留/保留最近 token 数。
+export function normalizeCompactionThresholdTokens(
+  value,
+  fallback = DEFAULT_COMPACTION_THRESHOLD_TOKENS,
+) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(
+    MAX_COMPACTION_THRESHOLD_TOKENS,
+    Math.max(MIN_COMPACTION_THRESHOLD_TOKENS, Math.round(number)),
+  )
+}
+
+// 持久化与接口共用的阈值：百分比（旧配置只存一个数字）或绝对 token 数。
+// 数字、数字字符串和缺省都按百分比，这样只写过 compactionThresholdPercent 的配置行为不变。
+export function normalizeCompactionThreshold(
+  value,
+  fallbackPercent = DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+) {
+  if (typeof value === 'number' || typeof value === 'string') {
+    return {
+      mode: 'percent',
+      percent: normalizeCompactionThresholdPercent(value, fallbackPercent),
+      tokens: DEFAULT_COMPACTION_THRESHOLD_TOKENS,
+    }
+  }
+  const record = value && typeof value === 'object' ? value : {}
+  const mode = record.mode === 'tokens' ? 'tokens' : 'percent'
+  return {
+    mode,
+    percent: normalizeCompactionThresholdPercent(
+      record.percent ?? record.thresholdPercent,
+      fallbackPercent,
+    ),
+    tokens: normalizeCompactionThresholdTokens(record.tokens),
+  }
+}
+
+// 这一窗口上的触发线。绝对值大于「窗口 − 摘要预留」时收紧到还能写下摘要的位置，
+// 否则大窗口上设的 250k 换到小窗口模型会永远到不了、或一上来就撑满。
+export function compactionTriggerTokens(threshold, contextWindow = 0) {
+  const windowTokens = tokenCount(contextWindow)
+  const normalized = normalizeCompactionThreshold(threshold)
+  if (!windowTokens) return 0
+  if (normalized.mode === 'tokens') {
+    const cap = Math.max(1, windowTokens - COMPACTION_SUMMARY_RESERVE_TOKENS)
+    return Math.min(normalized.tokens, cap)
+  }
+  return Math.floor((windowTokens * normalized.percent) / 100)
+}
+
+// 计算有效压缩设置：由触发线反推预留 token（窗口余量）。
+// threshold 可以是百分比数字（旧调用）或 { mode, percent, tokens }。
 export function effectiveCompactionSettings(
   settings = {},
   contextWindow = 0,
-  thresholdPercent = DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+  threshold = DEFAULT_COMPACTION_THRESHOLD_PERCENT,
 ) {
   const windowTokens = tokenCount(contextWindow)
-  const normalizedThreshold = normalizeCompactionThresholdPercent(thresholdPercent)
-  const thresholdReserve = windowTokens
-    ? Math.max(1, windowTokens - Math.floor((windowTokens * normalizedThreshold) / 100))
-    : 0
+  const trigger = compactionTriggerTokens(threshold, windowTokens)
+  const thresholdReserve = windowTokens ? Math.max(1, windowTokens - trigger) : 0
   const keepRecentTokens = tokenCount(settings.keepRecentTokens, 20_000)
   // 保留尾部不能反过来超过压缩触发线；至少留下一半给摘要、系统上下文和后续工作。
   const retainedLimit = windowTokens
@@ -63,7 +116,7 @@ export function effectiveCompactionSettings(
 export function createCompactionSettingsManager(
   settingsManager,
   getContextWindow = () => 0,
-  getThresholdPercent = () => DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+  getThreshold = () => DEFAULT_COMPACTION_THRESHOLD_PERCENT,
 ) {
   if (!settingsManager) return settingsManager
   return new Proxy(settingsManager, {
@@ -73,7 +126,7 @@ export function createCompactionSettingsManager(
           effectiveCompactionSettings(
             target.getCompactionSettings(),
             getContextWindow(),
-            getThresholdPercent(),
+            getThreshold(),
           )
       }
       const value = Reflect.get(target, property, target)
