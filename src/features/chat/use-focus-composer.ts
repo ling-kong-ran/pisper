@@ -208,8 +208,13 @@ export function useFocusComposer({
     else setSubmitting(true)
     try {
       if (streaming || queueForCompaction) {
-        const behavior = queueForCompaction ? 'followUp' : runningBehavior
-        if (await onQueue?.(value, selection.attachments, behavior, accept)) accept()
+        // 压缩中固定 followUp：这一步还没开始，steer / interrupt 都送不进去。
+        if (
+          queueForCompaction
+            ? await onQueue?.(value, selection.attachments, 'followUp', accept)
+            : await onQueue?.(value, selection.attachments, runningBehavior, accept)
+        )
+          accept()
         return
       }
       const pendingGoalPause = goalPausePromiseRef.current

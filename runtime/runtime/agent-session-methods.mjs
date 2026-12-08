@@ -275,9 +275,8 @@ export const agentSessionMethods = {
     if (value.abortedAt)
       throw pisperError('busy', 'session', 'it is still stopping; send again in a moment')
     // Bot 的对话不阻塞：运行中发来的话（除了排到这一轮之后的）一律插队，打断这一步马上看；
-    // 正在跑的命令转到后台，不杀掉。
-    if (value.conversationOnly && behavior === 'steer' && !queueWhileCompacting())
-      behavior = 'interrupt'
+    // 正在跑的命令转到后台，不杀掉。压缩中没有这一步可打断，下面再改成 followUp。
+    if (value.conversationOnly && behavior === 'steer') behavior = 'interrupt'
     if (queueWhileCompacting()) behavior = 'followUp'
     const streamingBehavior = behavior === 'followUp' ? 'followUp' : 'steer'
     const displayText = text || ATTACHMENTS_ONLY_PROMPT

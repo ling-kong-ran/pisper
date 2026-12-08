@@ -8,6 +8,7 @@ import * as sessionState from '../../src/lib/session-state.ts'
 import * as planProtocol from '../../src/lib/plan-protocol.ts'
 import * as runActivity from '../../src/features/chat/run-activity.ts'
 import * as chatErrors from '../../src/features/chat/chat-errors.ts'
+import * as compactionThreshold from '../../src/features/chat/compaction-threshold.ts'
 
 const [commandCode, syncCode] = await Promise.all(
   ['use-session-commands', 'use-live-session-sync'].map(
@@ -66,6 +67,7 @@ function fixture({ resolveApproval, getLiveSession }) {
     './session-workspace-activity': { workspaceActivity: () => null },
     './use-session-catalog': { FOCUS_MESSAGE_PAGE_SIZE: 40 },
     './voice-response-stream': { publishVoiceSnapshot: () => {} },
+    './compaction-threshold': compactionThreshold,
     './chat-api': {
       chatApi: {
         resolveApproval,
