@@ -2719,6 +2719,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       runId = '',
       send,
       prepareAdmission = null,
+      compactionQueueDelivery = null,
     },
   ) {
     // 没有人在场的运行（定时任务、工作流节点、外部 MCP 调用）：本轮不提供 ask_user（规格 8.4）。
@@ -3171,6 +3172,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       if (prepareAdmission?.controller.signal.aborted) return
       live.lastActivityAt = new Date().toISOString()
       if (event.type === 'message_start' && event.message?.role === 'user') {
+        compactionQueueDelivery?.accept()
         // 每条用户消息都是一个可回退的时间点：之后对每个文件的第一次修改重新记快照。
         this.turnCheckpoints?.markTurn(session.sessionId, event.message.timestamp)
         releaseConsumedSessionInput(event.message)
@@ -3611,8 +3613,13 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       // 出错前已生成的文件同样需要收录，避免失败轮次的产物从资产页丢失。
       await collectWorkspaceAssets().catch(() => {})
       if (prepareAdmission?.controller.signal.aborted) throw error
-      session.clearQueue?.()
-      live.queuedInputs = []
+      if (compactionQueueDelivery?.pending()) {
+        compactionQueueDelivery.restore(error)
+        live.queuedInputs = queuedSessionInputs(session)
+      } else {
+        session.clearQueue?.()
+        live.queuedInputs = []
+      }
       live.error = error instanceof Error ? error.message : String(error)
       const finishedAt = live.streaming ? finishLiveRun(live.error) : live.finishedAt
       live.contextUsage = this.compactionAwareContextUsage(session, live.compaction)

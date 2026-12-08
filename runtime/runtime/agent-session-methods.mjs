@@ -16,6 +16,7 @@ import {
   captureQueuedSessionInput,
   promoteQueuedSessionInput,
   sessionInputQueueRevision,
+  takeQueuedSessionInput,
   withdrawQueuedSessionInput,
 } from './session-input-queue.mjs'
 import { interruptCurrentStep } from './step-interrupt.mjs'
@@ -258,17 +259,34 @@ export const agentSessionMethods = {
   // 准备附件可能等待磁盘或文档解析，实际入队前必须再次确认本轮仍在运行。
   // behavior：steer 排队（当前这一步走完就送达）、followUp（整轮结束后）、interrupt 插队
   // （按 steer 入队后立即打断当前这一步，见 step-interrupt.mjs）。
-  async queueSessionMessage(id, { message, attachments = [], behavior = 'steer' } = {}) {
+  async queueSessionMessage(id, input = {}) {
     const value = this.sessions.get(id)
     if (!value) throw pisperError('not_found', 'session', 'not loaded')
+    const compacting =
+      !value.session.isStreaming && Boolean(this.liveSessions.get(id)?.compaction?.active)
+    if (!compacting) return this.enqueueSessionInput(id, value, input, false)
+    // SDK 输入钩子和附件准备都可能跨过压缩结束；最后一个写入者负责唤醒队列。
+    value.compactionQueueWriters = (value.compactionQueueWriters || 0) + 1
+    try {
+      return await this.enqueueSessionInput(id, value, input, true)
+    } finally {
+      value.compactionQueueWriters--
+      this.drainCompactionInputQueue(id)
+    }
+  },
+
+  async enqueueSessionInput(
+    id,
+    value,
+    { message, attachments = [], behavior = 'steer' },
+    compacting,
+  ) {
     const text = String(message || '').trim()
     if (!text && !attachments.length) throw pisperError('invalid', 'message', 'message is required')
     if (text.length > 12_000) throw pisperError('too_large', 'message', 'max 12000 characters')
     // 手动压缩没有正在跑的回合，steer 送不进任何一步：先按 followUp 记下，压缩结束再开一轮。
-    const queueWhileCompacting = () =>
-      !value.session.isStreaming && Boolean(this.liveSessions.get(id)?.compaction?.active)
     // Web 与 TUI 按 “session … ended” 识别这条错误，把消息改作新消息发送；改文案时保留这几个词。
-    if (!value.session.isStreaming && !queueWhileCompacting())
+    if (!value.session.isStreaming && !compacting)
       throw pisperError('unavailable', 'session', 'the run has ended; send it as a new message')
     // 已经按了停止、引擎还没停稳：这时排进去的话会随收尾的 clearQueue 丢掉，当成新消息发又会撞上 busy。
     // 明说“正在停”，让发的人稍后再发，不假装收下。
@@ -277,7 +295,7 @@ export const agentSessionMethods = {
     // Bot 的对话不阻塞：运行中发来的话（除了排到这一轮之后的）一律插队，打断这一步马上看；
     // 正在跑的命令转到后台，不杀掉。压缩中没有这一步可打断，下面再改成 followUp。
     if (value.conversationOnly && behavior === 'steer') behavior = 'interrupt'
-    if (queueWhileCompacting()) behavior = 'followUp'
+    if (compacting) behavior = 'followUp'
     const streamingBehavior = behavior === 'followUp' ? 'followUp' : 'steer'
     const displayText = text || ATTACHMENTS_ONLY_PROMPT
     const prepared = await this.preparePromptAttachments(value, attachments)
@@ -285,11 +303,11 @@ export const agentSessionMethods = {
       ? `${displayText}${ATTACHMENT_MARKER}${prepared.contexts.join('\n\n')}`
       : displayText
     await this.selectToolsForMessage(value, displayText, { preserveRequested: true })
-    if (!value.session.isStreaming && !queueWhileCompacting())
+    if (!value.session.isStreaming && !compacting)
       throw pisperError('unavailable', 'session', 'the run has ended; send it as a new message')
     if (value.abortedAt)
       throw pisperError('busy', 'session', 'it is still stopping; send again in a moment')
-    if (queueWhileCompacting()) {
+    if (compacting) {
       if (typeof value.session.followUp !== 'function')
         throw pisperError('unavailable', 'session', 'the run has ended; send it as a new message')
       const inputId = await captureQueuedSessionInput(
@@ -406,26 +424,46 @@ export const agentSessionMethods = {
   drainCompactionInputQueue(sessionId) {
     if (this.roomsClosing) return
     const value = this.sessions.get(sessionId)
-    if (!value?.session || this.sessionRunIsActive(sessionId, value)) return
+    if (
+      !value?.session ||
+      value.compactionQueueWriters ||
+      this.liveSessions.get(sessionId)?.compaction?.active ||
+      this.sessionRunIsActive(sessionId, value)
+    )
+      return
     const next = queuedSessionInputs(value.session).find((item) => item.id)
     if (!next) return
-    let withdrawn
+    let transfer
     try {
-      withdrawn = withdrawQueuedSessionInput(value.session, next.id)
+      transfer = takeQueuedSessionInput(value.session, next.id)
     } catch {
       console.warn('Could not take the message queued during compaction.')
       return
     }
-    if (!withdrawn) return
-    this.publishSessionInputQueue(sessionId, { removedInputId: next.id })
-    const message = String(withdrawn.text || '').trim()
-    if (!message && !withdrawn.attachments?.length) return
+    if (!transfer) return
+    const { text: message, attachments } = transfer.input
+    const restore = (error) => {
+      if (!transfer || this.sessions.get(sessionId) !== value) return
+      transfer.restore()
+      transfer = null
+      const live = this.liveSessions.get(sessionId)
+      if (live) live.error = error instanceof Error ? error.message : String(error)
+      this.publishSessionInputQueue(sessionId)
+    }
+    this.publishSessionInputQueue(sessionId)
     void this.streamPrompt({
       sessionId,
       message,
-      attachments: withdrawn.attachments || [],
+      attachments,
+      compactionQueueDelivery: {
+        accept: () => {
+          transfer = null
+        },
+        pending: () => Boolean(transfer),
+        restore,
+      },
       send: () => {},
-    }).catch(() => console.warn('Could not start the message queued during compaction.'))
+    }).catch(restore)
   },
 
   // 手动触发上下文压缩：压缩期间以 live.compaction 状态对外可见，
@@ -458,6 +496,10 @@ export const agentSessionMethods = {
       lastActivityAt: startedAt,
     }
     live.compaction = startedCompaction('manual', startedAt)
+    let finishCompaction
+    value.manualCompactionFinished = new Promise((resolve) => {
+      finishCompaction = resolve
+    })
     live.lastActivityAt = startedAt
     this.liveSessions.set(session.sessionId, live)
     this.streamProjection.invalidate(session.sessionId)
@@ -494,6 +536,8 @@ export const agentSessionMethods = {
       this.streamProjection.invalidate(session.sessionId)
       throw error
     } finally {
+      delete value.manualCompactionFinished
+      finishCompaction()
       // 成功和失败都已经把 compaction.active 放下；这时再把排队的消息开出去。
       this.drainCompactionInputQueue(session.sessionId)
     }

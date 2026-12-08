@@ -476,6 +476,7 @@
   "focusSession.compactionModeTokens": "指定 token",
   "focusSession.compactionThresholdApprox": "{percent}% ≈ {tokens}",
   "focusSession.compactionThresholdTokens": "触发 token 数",
+  "focusSession.compactionTokenRange": "请输入 {min} 到 {max} 之间的整数。",
   "focusSession.compactionThresholdClamped": "已按当前模型窗口下调为 {tokens}",
   "focusSession.queuedUntilCompaction": "已排队，压缩结束后会自动处理",
   "focusSession.compactingContext": "正在压缩上下文",

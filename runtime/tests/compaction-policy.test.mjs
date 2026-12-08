@@ -43,6 +43,9 @@ test('absolute token thresholds trigger at that count and clamp to the summary r
   assert.equal(compactionTriggerTokens(tokens, 1_000_000), 250_000)
   assert.equal(effectiveCompactionSettings(base, 1_000_000, tokens).reserveTokens, 750_000)
   assert.equal(compactionTriggerTokens(tokens, 272_000), 250_000)
+  const custom = { ...tokens, tokens: 123_456 }
+  assert.equal(compactionTriggerTokens(custom, 272_000), 123_456)
+  assert.equal(compactionTriggerTokens(custom, 128_000), 111_616)
   // 窗口装不下 250k 加摘要预留时，收紧到「窗口 − 预留」，避免永远不触发或挤掉摘要。
   const smallWindow = 128_000
   const clamped = smallWindow - COMPACTION_SUMMARY_RESERVE_TOKENS

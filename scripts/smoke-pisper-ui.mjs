@@ -844,6 +844,30 @@ try {
   // 上下文用量从页头移到模型芯片弹层（规格 v2 第 2.5 节）：读数与自动压缩阈值都在这里。
   await page.getByRole('button', { name: /^模型与智力 ·/ }).click()
   await page.locator('.model-effort-popover [data-context-usage]').waitFor()
+  const usagePanel = page.locator('.model-effort-popover [data-context-usage]')
+  await usagePanel.locator('summary').click()
+  const tokenField = usagePanel.getByRole('textbox', { name: '触发 token 数' })
+  const saveCompaction = (action) =>
+    Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/settings/compaction') &&
+          response.request().method() === 'PATCH' &&
+          response.ok(),
+      ),
+      action(),
+    ])
+  await usagePanel.getByRole('radio', { name: '指定 token' }).click()
+  await tokenField.fill('123456')
+  await saveCompaction(() => tokenField.press('Enter'))
+  assert.equal((await api('/api/settings/compaction')).tokens, 123456)
+  await tokenField.fill('')
+  await tokenField.press('Tab')
+  assert.equal(await tokenField.inputValue(), '123456')
+  assert.equal((await api('/api/settings/compaction')).tokens, 123456)
+  await usagePanel.getByRole('radio', { name: '百分比' }).click()
+  await saveCompaction(() => usagePanel.getByRole('button', { name: '保存' }).click())
+  await usagePanel.locator('summary').click()
   assert.equal(
     await page.locator('.model-effort-popover [data-usage-row="cache"]').count(),
     1,

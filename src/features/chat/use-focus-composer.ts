@@ -178,10 +178,12 @@ export function useFocusComposer({
     if (pendingSubmissionRef.current || stopping || selection.preparingAttachments?.length) return
     if (!value.trim() && !selection.attachments.length && !invocation) return
     // 手动压缩没有正在跑的回合，但上下文正在被改写：按排队收下，压缩结束后再开一轮。
-    const queueForCompaction = Boolean(
-      !streaming && onQueue && (compaction?.active || compactingManually),
+    const queueForCompaction = Boolean(!streaming && (compaction?.active || compactingManually))
+    if (
+      (streaming || queueForCompaction) &&
+      ((!value.trim() && !selection.attachments.length) || !onQueue)
     )
-    if (streaming && ((!value.trim() && !selection.attachments.length) || !onQueue)) return
+      return
     const identity = {}
     const originSession = sessionId
     pendingSubmissionRef.current = identity

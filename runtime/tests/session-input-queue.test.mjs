@@ -215,7 +215,7 @@ async function sdkQueue(t) {
   return { runtime, session, events, enqueue }
 }
 
-test('messages sent during manual compaction queue and run after it finishes', async (t) => {
+async function startManualCompaction(t) {
   const { runtime, session } = await sdkQueue(t)
   session._isAgentRunActive = false
   runtime.liveSessions.set(session.sessionId, { streaming: false, queuedInputs: [] })
@@ -231,6 +231,11 @@ test('messages sent during manual compaction queue and run after it finishes', a
   const compacting = runtime.compactSession(session.sessionId)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(runtime.liveSessions.get(session.sessionId).compaction.active, true)
+  return { runtime, session, releaseCompact, compacting }
+}
+
+test('messages sent during manual compaction queue and run after it finishes', async (t) => {
+  const { runtime, session, releaseCompact, compacting } = await startManualCompaction(t)
 
   const queued = await runtime.queueSessionMessage(session.sessionId, {
     message: 'after compact',
@@ -267,6 +272,72 @@ test('messages sent during manual compaction queue and run after it finishes', a
   assert.equal(started[0].message, 'after compact')
   assert.equal(session.agent.followUpQueue.messages.length, 1)
   assert.match(session.agent.followUpQueue.messages[0].content[0].text, /from the composer/)
+})
+
+test('an input handler finishing after compaction wakes its accepted message exactly once', async (t) => {
+  const { runtime, session, releaseCompact, compacting } = await startManualCompaction(t)
+  const entered = Promise.withResolvers()
+  const ready = Promise.withResolvers()
+  const preprocess = session._runInputHandlers.bind(session)
+  session._runInputHandlers = async (...args) => {
+    entered.resolve()
+    await ready.promise
+    return preprocess(...args)
+  }
+  const started = []
+  runtime.streamPrompt = async ({ message }) => started.push(message)
+  const pending = runtime.queueSessionMessage(session.sessionId, { message: 'late input' })
+  await entered.promise
+  releaseCompact()
+  await compacting
+  assert.deepEqual(started, [])
+  ready.resolve()
+  assert.equal((await pending).queued, true)
+  assert.deepEqual(started, ['late input'])
+  assert.equal(session.pendingMessageCount, 0)
+})
+
+test('failed admission retains compaction inputs in order with their original IDs and attachments', async (t) => {
+  const { runtime, session, releaseCompact, compacting } = await startManualCompaction(t)
+  const id = session.sessionId
+  const attachments = [{ kind: 'text', name: 'test.txt', text: 'attachment' }]
+  const first = await runtime.queueSessionMessage(id, { message: 'first', attachments })
+  const second = await runtime.queueSessionMessage(id, { message: 'second' })
+  runtime.sessions.get(id).blockedModel = { provider: 'fixture', modelId: 'missing' }
+  releaseCompact()
+  await compacting
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(
+    queuedSessionInputs(session).map((input) => input.id),
+    [first.inputId, second.inputId],
+  )
+  assert.match(runtime.liveSessions.get(id).error, /missing/)
+  assert.deepEqual(runtime.withdrawSessionMessage(id, first.inputId).withdrawnInput, {
+    text: 'first',
+    attachments,
+  })
+})
+
+test('scoped prompts wait for compaction and retain their run options and response stream', async (t) => {
+  const { runtime, session, releaseCompact, compacting } = await startManualCompaction(t)
+  const options = {
+    sessionId: session.sessionId,
+    message: 'scoped',
+    unattended: true,
+    allowedToolNames: [],
+    send: () => {},
+  }
+  let admitted
+  runtime.runStartedPrompt = async (request) => {
+    admitted = request
+  }
+  const pending = runtime.streamPrompt(options)
+  assert.equal(admitted, undefined)
+  releaseCompact()
+  await compacting
+  await pending
+  assert.equal(admitted, options)
+  assert.equal(session.pendingMessageCount, 0)
 })
 
 test('withdrawal removes only the selected duplicate and preserves both queue modes and attachments', async (t) => {

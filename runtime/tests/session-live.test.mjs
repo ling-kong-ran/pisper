@@ -1506,9 +1506,13 @@ test('compaction threshold defaults to 80% and persists valid updates', async (t
   assert.deepEqual(stored.compactionThreshold, { mode: 'percent', percent: 72, tokens: 250_000 })
   await assert.rejects(runtime.updateCompactionPreference({ thresholdPercent: 99 }), /10-95%/)
 
-  const absolute = await runtime.updateCompactionPreference({ mode: 'tokens', tokens: 250_000 })
+  const absolute = await runtime.updateCompactionPreference({ mode: 'tokens', tokens: 123_456 })
   assert.equal(absolute.mode, 'tokens')
-  assert.equal(absolute.tokens, 250_000)
+  assert.equal(absolute.tokens, 123_456)
+  assert.equal(
+    JSON.parse(await readFile(runtime.appConfigPath, 'utf8')).compactionThreshold.tokens,
+    123_456,
+  )
   assert.equal(absolute.thresholdPercent, 72)
   runtime.applyCompactionThreshold(normalizeCompactionThreshold(80))
   assert.equal(runtime.getCompactionPreference().mode, 'percent')

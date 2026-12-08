@@ -217,6 +217,13 @@ function RunTrayRow({
 }) {
   const { t } = useI18n()
   const stalled = useRunStalled(streaming, lastActivityAt || startedAt) && !compacting
+  const label = compacting
+    ? queuedDuringCompaction
+      ? t('chat:focusSession.queuedUntilCompaction')
+      : t('chat:focusSession.compactingContext')
+    : stalled
+      ? t('chat:focusSession.runStalled')
+      : t('chat:focusSession.running')
   return (
     <div
       className={TRAY_ROW_CLASS}
@@ -228,14 +235,11 @@ function RunTrayRow({
         ) : (
           <StatusGlyph status={stalled ? 'failed' : 'run'} className="size-4" />
         )}
-        <span className={cn('min-w-0 truncate text-content', stalled && 'text-st-fail')}>
-          {compacting
-            ? queuedDuringCompaction
-              ? t('chat:focusSession.queuedUntilCompaction')
-              : t('chat:focusSession.compactingContext')
-            : stalled
-              ? t('chat:focusSession.runStalled')
-              : t('chat:focusSession.running')}
+        <span
+          title={label}
+          className={cn('min-w-0 truncate text-content', stalled && 'text-st-fail')}
+        >
+          {label}
         </span>
         {streaming && <TrayClock startedAt={startedAt} />}
       </span>

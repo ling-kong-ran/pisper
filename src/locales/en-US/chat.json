@@ -476,6 +476,7 @@
   "focusSession.compactionModeTokens": "Token count",
   "focusSession.compactionThresholdApprox": "{percent}% ≈ {tokens}",
   "focusSession.compactionThresholdTokens": "Trigger token count",
+  "focusSession.compactionTokenRange": "Enter a whole number from {min} to {max}.",
   "focusSession.compactionThresholdClamped": "Lowered to {tokens} for this model's window",
   "focusSession.queuedUntilCompaction": "Queued. It will run when compaction finishes.",
   "focusSession.compactingContext": "Compacting context",

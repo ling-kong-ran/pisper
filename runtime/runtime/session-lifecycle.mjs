@@ -252,6 +252,9 @@ export class SessionLifecycle {
   sessionRuntimeIsProtected(id, value) {
     return Boolean(
       this.sessionRunIsActive(id, value) ||
+      value?.manualCompactionFinished ||
+      value?.compactionQueueWriters ||
+      value?.session?.pendingMessageCount ||
       this.getGoals().get(id)?.status === 'active' ||
       this.agentWakeupTimers.has(id) ||
       value?.pendingAgentNotifications?.length ||

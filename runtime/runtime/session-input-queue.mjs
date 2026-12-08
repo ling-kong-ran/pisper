@@ -132,7 +132,7 @@ function locateQueuedSessionInput(session, inputId, unsupported) {
   return null
 }
 
-export function withdrawQueuedSessionInput(session, inputId) {
+export function takeQueuedSessionInput(session, inputId) {
   const found = locateQueuedSessionInput(
     session,
     inputId,
@@ -144,7 +144,19 @@ export function withdrawQueuedSessionInput(session, inputId) {
   queue.messages.splice(index, 1)
   display.splice(displayIndex, 1)
   session._emitQueueUpdate()
-  return metadata.original || { text, attachments: [] }
+  return {
+    input: metadata.original || { text, attachments: [] },
+    restore() {
+      // 保留原消息对象、输入 ID、附件和顺序，调用方仅在引擎接收之前恢复。
+      queue.messages.splice(index, 0, message)
+      display.splice(displayIndex, 0, text)
+      session._emitQueueUpdate()
+    },
+  }
+}
+
+export function withdrawQueuedSessionInput(session, inputId) {
+  return takeQueuedSessionInput(session, inputId)?.input ?? null
 }
 
 // 立即发送（排队列表里的一条）：挪到 steering 队列最前面，下一步第一个送达；调用方随后打断当前这一步。

@@ -731,6 +731,23 @@ export class AgentRuntimeFacade {
       !isInternalParentMessage(message) &&
       this.compactionAcceptsQueue(requestedId)
     ) {
+      // 渠道要等真正的回复；带权限、工具、目标或平台约束的请求也要保留整轮参数。
+      // 只有普通交互消息可以安全地交给 SDK 的文本/附件队列。
+      const finished = this.sessions.get(requestedId)?.manualCompactionFinished
+      if (
+        finished &&
+        (options.needsReply ||
+          options.allowedToolNames ||
+          options.unattended ||
+          options.isolatedContext ||
+          options.goalMode ||
+          options.teamMode ||
+          options.mobileClient ||
+          options.requestedToolNames?.length)
+      ) {
+        await finished
+        return this.streamPromptTimed(options)
+      }
       return this.queuePromptDuringCompaction(requestedId, options)
     }
     const resident = this.sessions.get(requestedId)
@@ -1101,9 +1118,9 @@ export class AgentRuntimeFacade {
     // 最后一次工具调用之后说的话：Bot 拿它当回复，不把中间每一步的旁白拼进去。
     let finalText = ''
     const assetIds = new Set()
-    let queuedDuringCompaction = false
     await this.streamPrompt({
       sessionId: id,
+      needsReply: true,
       message,
       attachments,
       goalMode,
@@ -1114,7 +1131,6 @@ export class AgentRuntimeFacade {
       unattended,
       send: (event, data) => {
         if ((event === 'meta' || event === 'done') && data?.sessionId) actualId = data.sessionId
-        if (event === 'done' && data?.queued) queuedDuringCompaction = true
         if (event === 'text_delta') {
           text += data?.delta || ''
           finalText += data?.delta || ''
@@ -1125,19 +1141,6 @@ export class AgentRuntimeFacade {
         onEvent?.(event, data)
       },
     })
-    // 压缩期间收下的是排队，不是这一轮的回复。不要把上一条助手消息当成这次的结果。
-    if (queuedDuringCompaction) {
-      return {
-        sessionId: actualId,
-        text: '',
-        finalText: '',
-        queued: true,
-        cwd: this.sessions.get(actualId)?.cwd || this.sessionMeta[actualId]?.cwd || this.cwd,
-        model: '',
-        assets: [],
-        error: '',
-      }
-    }
     if (!text.trim()) {
       const messages = await this.getSessionMessages(actualId)
       text = [...messages].reverse().find((item) => item.role === 'agent')?.text || ''
@@ -1615,8 +1618,6 @@ export class AgentRuntimeFacade {
     })
       .then((result) => {
         settleStart(result?.error || '')
-        // 压缩期间先排队：回复要等压缩结束后的那一轮，不能把空文本发回聊天。
-        if (result?.queued) return undefined
         return this.notifyBotChat(source, botReplyText(bot.name, result))
       })
       .catch((error) => {
