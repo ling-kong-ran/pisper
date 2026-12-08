@@ -15,7 +15,8 @@ export const BUNDLE_BUDGETS = {
   // 重设计后的功能栏品牌标、标签与导航图标进入启动面（约 297.6 KiB）。
   // 其后新增的界面文案、终端 P 品牌标与移动端判断又增加约 1.9 KiB（约 301.8 KiB），预留约 2.2 KiB 余量。
   // 实验功能（设置分区、开关 Hook）与 Bots 路由、侧栏懒加载入口进入启动面后贴线（约 304.03 KiB），上调 1 KiB。
-  entryStaticJsGzip: 305 * KIB,
+  // 压缩阈值的模式文案与「压缩期间已排队」提示进入 i18n 启动包后约 312.57 kB，再留 1 KiB。
+  entryStaticJsGzip: 306 * KIB,
   markdownSurfaceGzip: 330 * KIB,
   largestJsGzip: 245 * KIB,
   chunks: {
