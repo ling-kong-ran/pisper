@@ -129,7 +129,20 @@ const TOOL_ALIASES = {
     '每日简报',
     '简报时间',
   ],
-  bot_schedule: ['schedule', 'reminder', 'later', 'every day', '定时', '提醒', '每天', '稍后'],
+  bot_schedule: [
+    'schedule',
+    'reminder',
+    'later',
+    'every day',
+    '定时',
+    '提醒',
+    '每天',
+    '稍后',
+    '暂停提醒',
+    '恢复提醒',
+    '修改时间',
+    '暂停一周',
+  ],
   bot_message: ['message another bot', 'other bot', '别的 bot', '找 bot'],
   // 写入被拒、收到隔壁提醒时提示里点名这两个工具；模型按“协调”“别的会话”来搜也要搜得到。
   list_sessions: [

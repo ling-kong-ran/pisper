@@ -397,6 +397,8 @@ export type BotSchedule = {
   date: string
   dayOfWeek: number
   nextRunAt: string | null
+  timezone: string
+  pausedUntil: string | null
 }
 
 export function parseBotSchedules(value: unknown, botId: string): BotSchedule[] {
@@ -420,6 +422,8 @@ export function parseBotSchedules(value: unknown, botId: string): BotSchedule[] 
         date: text(task.date),
         dayOfWeek: Number(task.dayOfWeek) || 0,
         nextRunAt: typeof task.nextRunAt === 'string' ? task.nextRunAt : null,
+        timezone: text(task.timezone),
+        pausedUntil: typeof task.pausedUntil === 'string' ? task.pausedUntil : null,
       },
     ]
   })
@@ -455,6 +459,17 @@ export function setBotScheduleEnabled(id: string, enabled: boolean) {
   return requestJson(`/api/schedules/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     data: { enabled },
+    parse: () => undefined,
+  })
+}
+
+export function updateBotScheduleTime(
+  id: string,
+  patch: { time: string; date?: string; dayOfWeek?: number },
+) {
+  return requestJson(`/api/schedules/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    data: patch,
     parse: () => undefined,
   })
 }

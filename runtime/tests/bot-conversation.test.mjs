@@ -163,6 +163,7 @@ function fakeRuntime({ agents = [], messages = [], unattended = false } = {}) {
   }
   const value = {
     conversationOnly: true,
+    botTurnTrust: unattended ? 'agent' : 'user',
     unattendedRun: unattended,
     baseToolNames: ['read', 'edit', 'bash'],
     session: { model: { provider: 'luna', id: 'm' }, messages, systemPrompt: '' },
@@ -309,6 +310,48 @@ test('schedules go only to the bot itself, and never from an unattended turn', a
     unattended.schedule({ action: 'create', message: 'x', inMinutes: 5 }),
     /unattended/,
   )
+})
+
+test('changing a named schedule preserves its identity and only accepts the owner’s requested changes', async () => {
+  const runtime = fakeRuntime()
+  const task = {
+    id: 'weekly',
+    botId: 'bot_aaaaaaaaaaaa',
+    targetType: 'bot',
+    botMessage: 'CI',
+    frequency: 'weekly',
+    dayOfWeek: 2,
+    time: '08:00',
+    timezone: 'UTC',
+    enabled: true,
+  }
+  runtime.schedules.getState = () => ({ tasks: [task] })
+  runtime.schedules.update = async (id, patch) => {
+    assert.equal(id, task.id)
+    Object.assign(task, patch)
+    return task
+  }
+  const tools = runtime.botConversationRuntime('conv')
+  const change = (action, options = {}) => tools.schedule({ action, id: task.id, ...options })
+  const paused = await change('pause', { pauseDays: 7 })
+  assert.equal(paused.schedule.enabled, false)
+  assert.ok(Date.parse(paused.schedule.pausedUntil) > Date.now() + 6 * 86400000)
+  const edited = await change('update', { time: '14:20', weekday: 4 })
+  assert.equal(edited.schedule.enabled, false)
+  assert.equal(edited.schedule.weekday, 4)
+  assert.equal(edited.schedule.time, '14:20')
+  assert.equal(edited.schedule.message, 'CI')
+  assert.equal(edited.schedule.timezone, 'UTC')
+  assert.equal((await change('resume')).schedule.enabled, true)
+  await assert.rejects(change('update', { time: '99:00' }), { code: 'invalid' })
+  await assert.rejects(change('update', { date: '2028-01-01' }), { code: 'invalid' })
+  await assert.rejects(change('pause', { id: 'other' }), /not yours/)
+  runtime.value.botTurnTrust = 'external'
+  await assert.rejects(change('pause'), /owner/)
+  await assert.rejects(change('remove'), /owner/)
+  runtime.value.botTurnTrust = 'user'
+  runtime.value.unattendedRun = true
+  await assert.rejects(change('update', { time: '09:00' }), /unattended/)
 })
 
 test('after-turn work for one conversation runs one after another', async () => {

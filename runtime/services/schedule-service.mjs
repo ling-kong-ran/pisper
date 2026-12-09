@@ -130,6 +130,19 @@ export function calculateNextRun(task, from = new Date()) {
   return candidate.toISOString()
 }
 
+function hasTimedPause(task) {
+  return (
+    task.targetType === 'bot' &&
+    task.enabled === false &&
+    FREQUENCIES.has(task.frequency) &&
+    task.frequency !== 'once' &&
+    typeof task.pausedUntil === 'string' &&
+    task.pausedUntil.length === 24 &&
+    Number.isFinite(Date.parse(task.pausedUntil)) &&
+    new Date(task.pausedUntil).toISOString() === task.pausedUntil
+  )
+}
+
 function normalizeStoredTask(task, cwd) {
   const timezone = String(task.timezone || 'Asia/Hong_Kong')
   try {
@@ -164,6 +177,7 @@ function normalizeStoredTask(task, cwd) {
           )
         : {},
     enabled: task.enabled !== false,
+    ...(hasTimedPause(task) ? { pausedUntil: task.pausedUntil } : {}),
     frequency,
     intervalValue: Math.min(10_000, Math.max(1, Number(task.intervalValue) || 1)),
     intervalUnit: INTERVAL_UNITS.has(task.intervalUnit) ? task.intervalUnit : 'hours',
@@ -395,6 +409,9 @@ export class ScheduleService {
     if (index < 0) return null
     const current = this.state.tasks[index]
     const task = await this.normalizeInput(input, current)
+    // 校验期间任务可能被修改、删除或因新建任务而移动。
+    const position = this.state.tasks.indexOf(current)
+    if (position < 0) throw pisperError('busy', 'schedule')
     task.id = current.id
     task.createdAt = current.createdAt
     task.createdBy = current.createdBy
@@ -403,7 +420,7 @@ export class ScheduleService {
     task.lastSummary = current.lastSummary
     task.lastError = current.lastError
     task.lastNotificationError = current.lastNotificationError
-    this.state.tasks[index] = task
+    this.state.tasks[position] = task
     await this.save()
     return task
   }
@@ -428,6 +445,14 @@ export class ScheduleService {
   async tick() {
     const now = Date.now()
     for (const task of this.state.tasks) {
+      if (task.pausedUntil && Date.parse(task.pausedUntil) <= now) {
+        const resumeAt = new Date(Date.parse(task.pausedUntil) - 1)
+        delete task.pausedUntil
+        task.enabled = true
+        // 恢复原有周期。重启后不补跑暂停期间错过的任务。
+        task.nextRunAt = calculateNextRun(task, new Date(Math.max(+resumeAt, now - 60_000)))
+        await this.save()
+      }
       if (
         task.enabled &&
         task.nextRunAt &&
@@ -579,6 +604,14 @@ export class ScheduleService {
           run.notificationError = message
           task.lastNotificationError = message
         }
+      }
+      // 执行期间可能暂停或改期，结果写回当前记录，保留用户刚保存的时间和开关。
+      const saved = this.state.tasks.find((item) => item.id === task.id)
+      if (saved && saved !== task && saved.lastRunAt === run.startedAt) {
+        saved.lastStatus = task.lastStatus
+        saved.lastSummary = task.lastSummary
+        saved.lastError = task.lastError
+        saved.lastNotificationError = task.lastNotificationError
       }
       this.running.delete(task.id)
       await this.save()

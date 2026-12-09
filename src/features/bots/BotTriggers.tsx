@@ -2,7 +2,7 @@
 // - 可以叫它的聊天：直接点选已接入渠道的私聊、或跟 Pisper 说过话的群，默认只有你能叫它；
 //   要让别人也能叫，再手动填写聊天与人的 ID（在聊天里发 /whoami 就能看到）。没写人时私聊、群聊都只认渠道的创建者。
 // - 定时让它做：到点给它派一件事（每天、每周或某一天一次），就是 targetType = bot 的定时任务。
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { MessageCircle, Plus, Users } from 'lucide-react'
 import { PAGE_PATHS } from '@/app/routes'
@@ -21,6 +21,7 @@ import {
   deleteBotSchedule,
   fetchBotSchedules,
   setBotScheduleEnabled,
+  updateBotScheduleTime,
   updateBot,
   type Bot,
   type BotChannel,
@@ -364,44 +365,58 @@ function today() {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
-// 新建一条定时（设置页“定时”分区与“它学会的”里把技能设成定时共用）：到点把这句话发给 Bot。
+// 设置页和技能共用定时表单。编辑已有任务时只改执行时间。
 export function ScheduleForm({
   bot,
+  schedule,
   initialMessage = '',
   onCancel,
   onCreated,
   onError,
 }: {
   bot: Bot
+  schedule?: BotSchedule
   initialMessage?: string
   onCancel: () => void
-  onCreated: () => void
+  onCreated: () => void | Promise<void>
   onError: (message: string) => void
 }) {
   const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(initialMessage)
   const [frequency, setFrequency] = useState<'daily' | 'weekly' | 'once'>(
-    initialMessage ? 'weekly' : 'daily',
+    schedule && canEditScheduleTime(schedule.frequency)
+      ? schedule.frequency
+      : initialMessage
+        ? 'weekly'
+        : 'daily',
   )
-  const [time, setTime] = useState('09:00')
-  const [date, setDate] = useState(today)
-  const [dayOfWeek, setDayOfWeek] = useState(initialMessage ? 5 : 1)
+  const [time, setTime] = useState(schedule?.time || '09:00')
+  const [date, setDate] = useState(() => schedule?.date || today())
+  const [dayOfWeek, setDayOfWeek] = useState(schedule?.dayOfWeek ?? (initialMessage ? 5 : 1))
   const add = async () => {
     const text = message.trim()
+    if (busy || (!schedule && !text) || !time || (frequency === 'once' && !date)) return
     setBusy(true)
     try {
-      await createBotSchedule({
-        botId: bot.id,
-        name: `${bot.name}：${text.slice(0, 40)}`,
-        botMessage: text,
-        frequency,
-        time,
-        date: frequency === 'once' ? date : '',
-        dayOfWeek,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Hong_Kong',
-      })
-      onCreated()
+      if (schedule) {
+        await updateBotScheduleTime(schedule.id, {
+          time,
+          ...(frequency === 'once' && { date }),
+          ...(frequency === 'weekly' && { dayOfWeek }),
+        })
+      } else
+        await createBotSchedule({
+          botId: bot.id,
+          name: `${bot.name}：${text.slice(0, 40)}`,
+          botMessage: text,
+          frequency,
+          time,
+          date: frequency === 'once' ? date : '',
+          dayOfWeek,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Hong_Kong',
+        })
+      await onCreated()
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -409,25 +424,43 @@ export function ScheduleForm({
     }
   }
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-stroke p-2.5">
-      <Input
-        value={message}
-        maxLength={12_000}
-        aria-label={t('bots:triggers.scheduleMessage')}
-        placeholder={t('bots:triggers.scheduleMessagePlaceholder')}
-        onChange={(event) => setMessage(event.target.value)}
-      />
+    <form
+      className="flex flex-col gap-2 rounded-lg border border-stroke p-2.5"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!busy) void add()
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!busy) onCancel()
+        }
+      }}
+    >
+      {!schedule && (
+        <Input
+          required
+          value={message}
+          maxLength={12_000}
+          aria-label={t('bots:triggers.scheduleMessage')}
+          placeholder={t('bots:triggers.scheduleMessagePlaceholder')}
+          onChange={(event) => setMessage(event.target.value)}
+        />
+      )}
       <div className="flex flex-wrap items-center gap-2">
-        <AppSelect
-          value={frequency}
-          className="w-28"
-          aria-label={t('bots:triggers.frequency')}
-          onChange={(event) => setFrequency(event.target.value as typeof frequency)}
-        >
-          <option value="daily">{t('bots:triggers.daily')}</option>
-          <option value="weekly">{t('bots:triggers.weekly')}</option>
-          <option value="once">{t('bots:triggers.once')}</option>
-        </AppSelect>
+        {!schedule && (
+          <AppSelect
+            value={frequency}
+            className="w-28"
+            aria-label={t('bots:triggers.frequency')}
+            onChange={(event) => setFrequency(event.target.value as typeof frequency)}
+          >
+            <option value="daily">{t('bots:triggers.daily')}</option>
+            <option value="weekly">{t('bots:triggers.weekly')}</option>
+            <option value="once">{t('bots:triggers.once')}</option>
+          </AppSelect>
+        )}
         {frequency === 'weekly' && (
           <AppSelect
             value={String(dayOfWeek)}
@@ -445,6 +478,7 @@ export function ScheduleForm({
         {frequency === 'once' && (
           <Input
             type="date"
+            required
             value={date}
             className="w-40"
             aria-label={t('bots:triggers.date')}
@@ -453,6 +487,8 @@ export function ScheduleForm({
         )}
         <Input
           type="time"
+          required
+          autoFocus={Boolean(schedule)}
           value={time}
           className="w-28"
           aria-label={t('bots:triggers.time')}
@@ -460,15 +496,55 @@ export function ScheduleForm({
         />
       </div>
       <div className="flex justify-end gap-2">
-        <Button size="sm" variant="ghost" onClick={onCancel}>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
           {t('bots:triggers.cancel')}
         </Button>
-        <Button size="sm" disabled={busy || !message.trim()} onClick={() => void add()}>
-          {t('bots:triggers.add')}
+        <Button
+          type="submit"
+          size="sm"
+          disabled={
+            busy || (!schedule && !message.trim()) || !time || (frequency === 'once' && !date)
+          }
+        >
+          {schedule ? t('bots:triggers.saveTime') : t('bots:triggers.add')}
         </Button>
       </div>
-    </div>
+    </form>
   )
+}
+
+// 仅每日、每周与单次任务支持原地修改触发时间。
+function canEditScheduleTime(
+  frequency: BotSchedule['frequency'],
+): frequency is 'once' | 'daily' | 'weekly' {
+  return frequency === 'once' || frequency === 'daily' || frequency === 'weekly'
+}
+
+// 按任务时区格式化下次触发或暂停恢复时间；无效时区回退到本机时区。
+function formatScheduleTime(value: string, timezone?: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const parsed = new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) return trimmed
+  const options: Intl.DateTimeFormatOptions = {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }
+  if (parsed.getFullYear() !== new Date().getFullYear()) {
+    options.year = 'numeric'
+  }
+  const tz = typeof timezone === 'string' ? timezone.trim() : ''
+  if (tz) {
+    try {
+      return new Intl.DateTimeFormat(undefined, { ...options, timeZone: tz }).format(parsed)
+    } catch {
+      // 后端传入非常规时区名时回退本机时区，避免列表渲染失败。
+    }
+  }
+  return new Intl.DateTimeFormat(undefined, options).format(parsed)
 }
 
 export function ScheduleEditor({
@@ -484,16 +560,30 @@ export function ScheduleEditor({
   const { t } = useI18n()
   const [schedules, setSchedules] = useState<BotSchedule[]>([])
   const [adding, setAdding] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const editTrigger = useRef<HTMLButtonElement | null>(null)
+  const closeEditor = () => {
+    setEditingId(null)
+  }
+  useEffect(() => {
+    if (!editingId && editTrigger.current) {
+      editTrigger.current.focus()
+      editTrigger.current = null
+    }
+  }, [editingId])
   const [busy, setBusy] = useState(false)
   const load = useCallback(async () => {
     try {
       const next = await fetchBotSchedules(bot.id)
       setSchedules(next)
       onCount?.(next.length)
-    } catch {
-      // 定时任务能力不可用时只是不显示这一节的列表。
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : String(caught))
     }
-  }, [bot.id, onCount])
+  }, [bot.id, onCount, onError])
+  useEffect(() => {
+    setEditingId(null)
+  }, [bot.id])
   useEffect(() => {
     void load()
   }, [load])
@@ -512,34 +602,90 @@ export function ScheduleEditor({
     <div className="flex flex-col">
       {schedules.length > 0 && (
         <ul role="list" className="m-0 mb-2 flex list-none flex-col gap-1.5 p-0">
-          {schedules.map((schedule) => (
-            <li
-              key={schedule.id}
-              data-bot-schedule={schedule.id}
-              className="flex items-center gap-2 rounded-lg bg-surface-subtle px-2.5 py-2 text-xs"
-            >
-              <span className="min-w-0 flex-1">
-                <b className="block truncate font-medium text-content">{schedule.botMessage}</b>
-                <span className="text-content-muted">{scheduleLabel(t, schedule)}</span>
-              </span>
-              <Switch
-                checked={schedule.enabled}
-                disabled={busy}
-                aria-label={t('bots:triggers.scheduleEnabled')}
-                onCheckedChange={(enabled) =>
-                  void run(() => setBotScheduleEnabled(schedule.id, enabled))
-                }
-              />
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => void run(() => deleteBotSchedule(schedule.id))}
+          {schedules.map((schedule) => {
+            const editable = canEditScheduleTime(schedule.frequency)
+            const editing = editable && editingId === schedule.id
+            const pausedUntilText = schedule.pausedUntil
+              ? formatScheduleTime(schedule.pausedUntil, schedule.timezone)
+              : ''
+            const nextRunText = schedule.nextRunAt
+              ? formatScheduleTime(schedule.nextRunAt, schedule.timezone)
+              : ''
+            const statusText = pausedUntilText
+              ? t('bots:triggers.pausedUntil', { time: pausedUntilText })
+              : !schedule.enabled
+                ? t('bots:triggers.paused')
+                : nextRunText
+                  ? t('bots:triggers.nextRun', { time: nextRunText })
+                  : ''
+            return (
+              <li
+                key={schedule.id}
+                data-bot-schedule={schedule.id}
+                className="flex flex-col gap-2 rounded-lg bg-surface-subtle px-2.5 py-2 text-xs"
               >
-                {t('bots:triggers.remove')}
-              </Button>
-            </li>
-          ))}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                  <span className="min-w-0 flex-1 basis-40">
+                    <b className="block truncate font-medium text-content">{schedule.botMessage}</b>
+                    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-content-muted">
+                      <span>{scheduleLabel(t, schedule)}</span>
+                      {statusText && <span className="truncate">{statusText}</span>}
+                    </span>
+                  </span>
+                  <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                    {editable && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy || adding || Boolean(editingId)}
+                        aria-expanded={editing}
+                        onClick={(event) => {
+                          editTrigger.current = event.currentTarget
+                          setEditingId(schedule.id)
+                        }}
+                      >
+                        {t('bots:triggers.editTime')}
+                      </Button>
+                    )}
+                    <Switch
+                      checked={schedule.enabled}
+                      disabled={busy || Boolean(editingId)}
+                      aria-label={t('bots:triggers.scheduleEnabled')}
+                      onCheckedChange={(enabled) =>
+                        void run(() => setBotScheduleEnabled(schedule.id, enabled))
+                      }
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy || Boolean(editingId)}
+                      onClick={() =>
+                        void run(async () => {
+                          await deleteBotSchedule(schedule.id)
+                          setEditingId((current) => (current === schedule.id ? null : current))
+                        })
+                      }
+                    >
+                      {t('bots:triggers.remove')}
+                    </Button>
+                  </div>
+                </div>
+                {editing && (
+                  <ScheduleForm
+                    bot={bot}
+                    key={schedule.id}
+                    schedule={schedule}
+                    onCancel={closeEditor}
+                    onCreated={async () => {
+                      await load()
+                      closeEditor()
+                    }}
+                    onError={onError}
+                  />
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
       {adding ? (
@@ -553,7 +699,16 @@ export function ScheduleEditor({
           onError={onError}
         />
       ) : (
-        <Button size="sm" variant="outline" className="self-start" onClick={() => setAdding(true)}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={Boolean(editingId)}
+          className="self-start"
+          onClick={() => {
+            setEditingId(null)
+            setAdding(true)
+          }}
+        >
           {t('bots:triggers.addSchedule')}
         </Button>
       )}

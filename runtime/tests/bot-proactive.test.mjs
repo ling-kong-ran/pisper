@@ -279,6 +279,9 @@ test('the bot finds and operates its own inspection settings without changing it
     runtime.value.botTurnTrust = 'user'
     const tools = createBotConversationTools({ runtime: runtime.botConversationRuntime('conv') })
     const settings = tools.find((tool) => tool.name === 'bot_settings')
+    for (const query of ['把查依赖提醒暂停一周', '恢复提醒', '修改时间']) {
+      assert.equal(searchOptionalTools(tools, query)[0]?.name, 'bot_schedule')
+    }
     for (const query of [
       '关掉定时巡检',
       'Pisper bot settings update proactive scheduled inspection disable',

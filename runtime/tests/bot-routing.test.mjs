@@ -211,8 +211,22 @@ async function channelFixture(
       resources: [],
       ...extra,
     })
-  return { gateway, prompts, messages, send }
+  return { gateway, prompts, messages, send, service }
 }
+
+test('a bot response uses the originating message and rechecks channel access', async (t) => {
+  const { service, gateway, messages, send } = await channelFixture(t)
+  await send('@Pisper 审查员 看下这个 PR', { messageId: 'first' })
+  await send('@Pisper 审查员 再看一下', { messageId: 'second' })
+  const { source } = messages[0]
+  assert.equal(service.canRunBotRequest(reviewer, source), true)
+  assert.equal(service.canRunBotRequest({ ...reviewer, channels: [] }, source), false)
+  const sent = []
+  gateway.send = async (message, input) =>
+    sent.push([message.peerId, message.messageId, input.markdown])
+  await service.sendToChat('feishu', 'team', 'reply', source)
+  assert.deepEqual(sent, [['team', 'first', 'reply']])
+})
 
 test('channel messages that name a bot go into its session; the rest stay direct chat', async (t) => {
   const { gateway, prompts, messages, send } = await channelFixture(t)

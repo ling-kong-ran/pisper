@@ -12,7 +12,7 @@ import {
   MAX_BOTS,
   normalizeBotInput,
 } from '../services/bots/bot-model.mjs'
-import { BotService } from '../services/bots/bot-service.mjs'
+import { BotService, botChannelKey } from '../services/bots/bot-service.mjs'
 
 const base = { name: '审查员', instructions: '审查 PR', workspace: { cwd: '/repo' } }
 
@@ -372,6 +372,27 @@ test('the bots store file is plain JSON', async (t) => {
   const stored = JSON.parse(await readFile(path, 'utf8'))
   assert.equal(stored.version, 1)
   assert.equal(stored.bots[0].name, '审查员')
+})
+
+test('channel bindings survive reload without exposing peer IDs or replacing the owner thread', async (t) => {
+  const { service, make, path } = await serviceFixture(t)
+  const bot = await service.create(base)
+  await service.setThread(bot.id, 'owner')
+  const group = { chatType: 'group', platform: 'telegram', peerId: 'private-peer-12345' }
+  const key = botChannelKey(group)
+  assert.notEqual(key, botChannelKey({ ...group, platform: 'qq' }))
+  assert.notEqual(key, botChannelKey({ ...group, chatType: 'p2p', fromOwner: false }))
+  assert.equal(botChannelKey({ ...group, chatType: 'p2p', fromOwner: true }), '')
+  await service.bindChannel(bot.id, key, 'group-1')
+  await service.update(bot.id, { instructions: 'Updated' })
+  const restored = make()
+  await restored.init()
+  assert.equal(restored.channelSession(bot.id, key), 'group-1')
+  assert.equal(restored.forSession('group-1').threadSessionId, 'owner')
+  assert.equal(restored.forSession('group-1').instructions, 'Updated')
+  assert.equal((await readFile(path, 'utf8')).includes(group.peerId), false)
+  await restored.remove(bot.id)
+  assert.deepEqual(restored.channelSessionIds(bot.id), [])
 })
 
 test('a bot is found by its conversation without handing out the stored object', async (t) => {

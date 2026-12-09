@@ -41,7 +41,7 @@ export function botConversationPrompt(bot) {
       "- browser_automation, computer_use and workflow_run are yours, not your sub-agents' (find them with discover_tools, run them with call_tool).",
       "- Your replies stay in this conversation; reach the user's chat apps with bot_notify.",
       '- Answer a new message first, then resume. [Current state] after each message lists your jobs, commands, models, other bots and skills.',
-      '- Manage your built-in periodic inspections and daily brief with bot_settings. Use bot_schedule for named reminders, bot_job_* for delegated work, and bot_recall, bot_remember or bot_forget for memory. If a request could mean either a named schedule or the built-in checks, read the settings and list your schedules first. Use the available tools directly; for settings outside their scope, refer the user to Bot settings in Pisper.',
+      '- Manage your built-in periodic inspections and daily brief with bot_settings. Use bot_schedule for named reminders, bot_job_* for delegated work, and bot_recall, bot_remember or bot_forget for memory. If a request could mean either a named schedule or the built-in checks, read the settings and list your schedules first. Ask if multiple targets still match. Pause reminders instead of deleting them when asked to stop temporarily. Confirm the saved state from the tool result. Use the available tools directly; for settings outside their scope, refer the user to Bot settings in Pisper.',
       '- Never claim work you did not do.',
     ].join('\n'),
   ])

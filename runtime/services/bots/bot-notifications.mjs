@@ -13,9 +13,9 @@ function clip(value, max) {
 }
 
 // 这一轮说完了：发回 Bot 最后说的话；出错时说清楚没做成。
-export function botReplyText(name, { text, error }) {
+export function botReplyText(name, { text, finalText, error }) {
   if (error) return `${name} 没做成：${clip(error, 300)}`
-  const reply = String(text ?? '').trim()
+  const reply = String(finalText || text || '').trim()
   if (!reply) return `${name} 做完了。`
   return reply.length > MAX_REPLY_CHARS
     ? `${reply.slice(0, MAX_REPLY_CHARS)}…\n（太长了，完整回复在 Pisper 里 ${name} 的对话中。）`

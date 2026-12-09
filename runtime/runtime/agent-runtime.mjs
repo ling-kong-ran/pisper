@@ -777,6 +777,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
           bot &&
           this.botSessionIds(bot).some(
             (sessionId) =>
+              this.botChannelTurns?.has(sessionId) ||
               this.sessionRunIsActive(sessionId) ||
               this.multiAgents.hasActive(sessionId) ||
               this.botCommands?.hasActive(sessionId),

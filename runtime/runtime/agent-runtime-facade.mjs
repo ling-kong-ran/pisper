@@ -38,8 +38,14 @@ import { botTurnTrigger, requestBotText } from './bot-decisions.mjs'
 import { botConversationApprovalRefusal } from './tool-activation.mjs'
 import { normalizeQuestions } from '../services/session-question-service.mjs'
 import { botSettingsPatch, botSettingsSummary } from '../services/bots/bot-model.mjs'
-import { botAnswerText, botScheduleInput } from '../services/bots/bot-schedule-input.mjs'
+import {
+  botAnswerText,
+  botScheduleInput,
+  botSchedulePatch,
+  botScheduleSummary,
+} from '../services/bots/bot-schedule-input.mjs'
 import { botSourceTrust, stricterBotTrust } from '../services/bots/bot-memory-service.mjs'
+import { botChannelKey } from '../services/bots/bot-service.mjs'
 import { botSkillsContext } from '../services/bots/bot-skill-service.mjs'
 import {
   BOT_PROACTIVE_NOTE,
@@ -376,6 +382,11 @@ export class AgentRuntimeFacade {
   }
 
   async abortSession(id) {
+    const inbox = this.botChannelTurns?.get(id)
+    if (inbox) {
+      inbox.cancelled = true
+      inbox.pending.length = 0
+    }
     return this.sessionLifecycle.abortSession(id)
   }
 
@@ -912,11 +923,6 @@ export class AgentRuntimeFacade {
           if (value.botTurnDue) {
             value.botTurnDue = false
             if (!value.abortedAt) this.scheduleAfterBotTurn(id)
-            else this.dropBotChatReplies(id, value)
-          } else if (value.pendingChatReplies?.length) {
-            // 这一轮被停下或出错，不走收尾：在它说话时插话的聊天不会有回复了。告诉对方没答上，并把名单清掉——
-            // 留着的话，下一轮（比如你私下问它的一句）的回复会被发到那个群里。
-            this.dropBotChatReplies(id, value)
           }
           // Bot 在这一轮跑的时候改了名：运行中改不了会话标题，放下运行标记后补上。
           if (this.pendingThreadNames?.has(id)) void this.renameBotThread(id)
@@ -1063,6 +1069,7 @@ export class AgentRuntimeFacade {
 
   // 渠道（飞书/微信）发起的会话提示：不存在则建会话，支持隔离上下文与指定模型。
   async promptFromChannel({
+    useHistoryFallback = true,
     sessionId,
     message,
     attachments = [],
@@ -1141,7 +1148,7 @@ export class AgentRuntimeFacade {
         onEvent?.(event, data)
       },
     })
-    if (!text.trim()) {
+    if (useHistoryFallback && !text.trim()) {
       const messages = await this.getSessionMessages(actualId)
       text = [...messages].reverse().find((item) => item.role === 'agent')?.text || ''
     }
@@ -1326,11 +1333,11 @@ export class AgentRuntimeFacade {
   // Bot 就是它的长期会话加上设定：动态直接读会话。审批与提问只在运行中出现。
   // Bot 此刻的动态：对话在说话，或者有子 agent 在干活，都算在忙；在等批准或回答时需要你。
   // working = 在做的子 agent 件数，current = 正在做的那件（头像悬停时显示）。
-  botActivity(bot) {
+  botActivity(bot, sessionIds) {
     if (!bot) return null
+    sessionIds ??= this.botSessionIds(bot)
     // 长期对话与各个群里的席位一起算：哪条在说话、手上的活、在等你的批准或回答。
     // 还没开过长期对话、只在群里干活的 Bot 也算。
-    const sessionIds = this.botSessionIds(bot)
     if (!sessionIds.length) return null
     const talking = sessionIds.some(
       (sessionId) => this.sessionRunIsActive(sessionId) || this.startingRuns.has(sessionId),
@@ -1416,7 +1423,11 @@ export class AgentRuntimeFacade {
   // 这个 Bot 的全部会话：长期对话在前，然后是各个群里的席位。
   botSessionIds(bot) {
     const seats = this.rooms?.sessionsOfBot(bot.id).map((seat) => seat.sessionId) || []
-    return [bot.threadSessionId, ...seats].filter(Boolean)
+    return [
+      bot.threadSessionId,
+      ...seats,
+      ...(this.bots?.channelSessionIds?.(bot.id) || []),
+    ].filter(Boolean)
   }
 
   // 新建时可以只给名字：没选目录就在本机的默认工作目录里干活，之后在设置里再换。
@@ -1445,6 +1456,16 @@ export class AgentRuntimeFacade {
     // 巡看和简报由调度器直接读取，不必给正在回答的会话重新设置模型、目录和权限。
     const onlyProactive = Object.keys(input || {}).length === 1 && Object.hasOwn(input, 'proactive')
     if (!onlyProactive) await this.syncBotSeats?.(bot)
+    if (!onlyProactive) {
+      for (const id of this.bots.channelSessionIds?.(bot.id) || []) {
+        if (
+          this.sessions.has(id) ||
+          this.pendingSessions.has(id) ||
+          (await this.findSessionInfo(id))
+        )
+          await this.applyBotSettings(bot, id)
+      }
+    }
     if (!bot.threadSessionId) return bot
     if (!onlyProactive) await this.applyBotSettings(bot, bot.threadSessionId)
     // 会话标题就是 Bot 的名字：改名时跟着改，侧栏、看板与会话页头一致。
@@ -1551,8 +1572,96 @@ export class AgentRuntimeFacade {
     return fallback.includes('/') ? fallback : ''
   }
 
-  // 渠道、定时任务对 Bot 说一句话：发进它的长期会话。这一轮结束后把回复发回来源聊天。
-  // Bot 正在说话时：定时任务排在这一轮之后（不需要回复）；聊天里的人收到“在忙”，不排队等很久才回。
+  // 同一群首次并发来话时只创建一次。群和外部私聊各有会话，主人私聊沿用长期对话。
+  async ensureBotChannelSession(bot, key) {
+    const opening = (this.openingBotChannels ??= new Map())
+    const identity = bot.id + ':' + key
+    if (opening.has(identity)) return opening.get(identity)
+    const open = async () => {
+      const existing = this.bots.channelSession(bot.id, key)
+      if (
+        existing &&
+        !this.sessionTrash?.has(existing) &&
+        (this.sessions.has(existing) ||
+          this.pendingSessions.has(existing) ||
+          (await this.findSessionInfo(existing)))
+      )
+        return existing
+      const created = await this.createSession(bot.name, await this.botSessionCwd(bot))
+      await this.applyBotSettings(bot, created.id)
+      await this.bots.bindChannel(bot.id, key, created.id)
+      return created.id
+    }
+    const pending = open()
+    opening.set(identity, pending)
+    try {
+      return await pending
+    } finally {
+      opening.delete(identity)
+    }
+  }
+
+  // 每个渠道请求独占自己的回复流，同一聊天串行，不同聊天可以并发。
+  queueBotChannelTurn(bot, sessionId, source, message) {
+    const turns = (this.botChannelTurns ??= new Map())
+    const active = turns.get(sessionId)
+    const owner =
+      this.startingRuns.get?.(sessionId) || this.sessions.get(sessionId)?.prepareGeneration
+    if (
+      active?.cancelled ||
+      active?.pending.length >= 100 ||
+      (!active && !owner?.finished && this.sessionRunIsActive(sessionId))
+    )
+      return { sessionId, status: 'busy' }
+    if (active) {
+      active.pending.push({ source, message })
+      return { sessionId, status: 'queued' }
+    }
+    const inbox = { pending: [{ source, message }], cancelled: false }
+    turns.set(sessionId, inbox)
+    void this.runBotChannelTurns(bot, sessionId, inbox, owner?.finished).catch(() =>
+      console.warn('[bots] Could not finish channel turns.'),
+    )
+    return { sessionId, status: owner?.finished ? 'queued' : 'started' }
+  }
+
+  async runBotChannelTurns(bot, sessionId, inbox, previous) {
+    try {
+      if (previous) await previous.catch(() => {})
+      while (inbox.pending.length && !inbox.cancelled && !this.roomsClosing) {
+        const { source, message } = inbox.pending.shift()
+        const current = this.bots.get(bot.id)
+        if (!current?.enabled || this.sessionTrash?.has(sessionId)) return
+        if (this.channels?.canRunBotRequest?.(current, source) === false) continue
+        this.botChatOrigins.set(sessionId, source)
+        const trust = botSourceTrust(source)
+        const waiting = this.botPendingTrust?.get(sessionId)
+        this.botPendingTrust?.set(sessionId, waiting ? stricterBotTrust(waiting, trust) : trust)
+        let result
+        try {
+          result = await this.promptFromChannel({
+            sessionId,
+            message,
+            unattended: false,
+            useHistoryFallback: false,
+          })
+        } catch (error) {
+          this.botPendingTrust?.delete(sessionId)
+          result = { error: error instanceof Error ? error.message : String(error) }
+        } finally {
+          this.botChatOrigins.delete(sessionId)
+        }
+        if (
+          !inbox.cancelled &&
+          this.channels?.canRunBotRequest?.(this.bots.get(bot.id), source) !== false
+        )
+          await this.notifyBotChat(source, botReplyText(bot.name, result))
+      }
+    } finally {
+      this.botChannelTurns.delete(sessionId)
+    }
+  }
+
   // waitForStart：等到这一轮真的开始（或开不起来）再返回；开不起来时抛出原因。定时任务用它，
   // 不然模型不可用、撞上正忙时任务记录仍写着“已发送”。
   async messageBot(botId, { text, source = { kind: 'chat' }, waitForStart = false } = {}) {
@@ -1565,6 +1674,13 @@ export class AgentRuntimeFacade {
         statusCode: 409,
       })
     const message = normalizeBotMessage(text)
+    if (source.kind === 'channel') {
+      const key = botChannelKey(source)
+      const sessionId = key
+        ? await this.ensureBotChannelSession(bot, key)
+        : await this.ensureBotSession(botId)
+      return this.queueBotChannelTurn(bot, sessionId, source, message)
+    }
     // 在群里定的定时：到点送回那个群里的席位（群没了或它已不在群里时退回它的长期对话）。
     if (source.kind === 'schedule' && source.roomId && this.roomsEnabled?.()) {
       const room = this.rooms.get(source.roomId)
@@ -1578,8 +1694,7 @@ export class AgentRuntimeFacade {
     // 这句话是谁说的，决定这一轮 bot_remember 写入的可信度：外部的话不能冒充用户的话。
     const trust = botSourceTrust(source)
     if (this.sessionRunIsActive(sessionId) || this.startingRuns.has(sessionId)) {
-      // 对话正在说话：定时的话排在这一轮之后；别的话（聊天、别的 Bot、问题的回答）插进来马上处理，不阻塞。
-      // 聊天来的话，这一轮说完后把回复发回那个聊天（afterBotTurn）。
+      // 定时的话排在这一轮之后；别的 Bot 和问题的回答可以插话。
       const value = this.sessions.get(sessionId)
       const interrupt = source.kind !== 'schedule' && Boolean(value?.conversationOnly)
       if (!interrupt && source.kind !== 'schedule' && source.kind !== 'bot')
@@ -1589,13 +1704,11 @@ export class AgentRuntimeFacade {
         behavior: interrupt ? 'interrupt' : 'followUp',
       }).catch(() => null)
       if (queued) {
-        if (source.kind === 'channel') (value.pendingChatReplies ||= []).push(source)
         if (value) value.botTurnTrust = stricterBotTrust(value.botTurnTrust, trust)
         return { sessionId, status: 'queued' }
       }
       // 正好在这一刻说完了：当成新的一句发进去。
     }
-    if (source.kind === 'channel') this.botChatOrigins.set(sessionId, source)
     // 运行开始时取走（runSessionPrompt）。还有一份没取走时按更不可信的那个算：会话还没加载时开跑前要等一会儿，
     // 这段空档里第二个来源直接覆盖，会让外部的话那一轮按“用户说的”写记忆。
     const waitingTrust = this.botPendingTrust?.get(sessionId)
@@ -1618,35 +1731,16 @@ export class AgentRuntimeFacade {
     })
       .then((result) => {
         settleStart(result?.error || '')
-        return this.notifyBotChat(source, botReplyText(bot.name, result))
       })
       .catch((error) => {
         settleStart(error instanceof Error ? error.message : String(error))
         this.botPendingTrust?.delete(sessionId)
-        return this.notifyBotChat(
-          source,
-          botReplyText(bot.name, { error: error instanceof Error ? error.message : String(error) }),
-        )
-      })
-      .finally(() => {
-        if (this.botChatOrigins.get(sessionId) === source) this.botChatOrigins.delete(sessionId)
       })
     if (waitForStart) {
       const failure = await started
       if (failure) throw pisperError('failed', 'bot', failure)
     }
     return { sessionId, status: 'started' }
-  }
-
-  // 没说完的一轮（停下、出错）：告诉在等回复的聊天这次没答上，名单清空。
-  // 是你自己点的停止：只清名单，不往外面的聊天里发“没做成”（停下是你的决定，不用替 Bot 向群里解释）。
-  dropBotChatReplies(sessionId, value) {
-    const sources = (value.pendingChatReplies || []).splice(0)
-    if (value.abortedAt) return
-    const bot = this.botForSession(sessionId)
-    if (!bot) return
-    for (const source of sources)
-      this.notifyBotChat(source, botReplyText(bot.name, { error: 'the reply was interrupted' }))
   }
 
   // 一轮开始时定下这一轮的话是谁说的（见 botSourceTrust），bot_remember 按它定可信度。
@@ -1707,7 +1801,7 @@ export class AgentRuntimeFacade {
     return next
   }
 
-  // 收尾：别的 Bot 在等回话的，把回复交回去；聊天在它说话时发来的话，把回复发回那个聊天；
+  // 收尾：别的 Bot 在等回话的，把回复交回去。渠道消息由各自的请求回传；
   // 巡看结果用完就忘掉标记。记忆的整理归统一的后台整理，不在这里。
   async afterBotTurn(sessionId) {
     const value = this.sessions.get(sessionId)
@@ -1717,8 +1811,6 @@ export class AgentRuntimeFacade {
     await this.forwardBotReplies(bot, value, trigger).catch(() =>
       console.warn('[bots] Could not pass the reply to the other bot.'),
     )
-    for (const source of (value.pendingChatReplies || []).splice(0))
-      this.notifyBotChat(source, botReplyText(bot.name, { text: trigger.reply }))
     for (const id of trigger.completedAgents) this.botProactiveAgents?.delete(id)
     return trigger
   }
@@ -1829,34 +1921,41 @@ export class AgentRuntimeFacade {
         }
       },
       schedule: async (input) => {
-        const { value, bot } = context()
+        const { value, bot, quiet, trigger } = context()
+        if (value.botTurnTrust === 'external')
+          throw new Error('Only the owner can manage bot schedules.')
         const own = () =>
           (this.schedules?.getState?.().tasks || []).filter(
             (task) => task.targetType === 'bot' && task.botId === bot.id,
           )
         if (input.action === 'list') {
-          const tasks = own()
+          const tasks = own().map(botScheduleSummary)
           return {
             type: 'schedule',
-            text: tasks.length
-              ? tasks
-                  .map(
-                    (task) =>
-                      `${task.id} · ${task.frequency} ${task.date || ''} ${task.time || ''} · ${task.enabled ? 'on' : 'off'} · ${task.botMessage}`,
-                  )
-                  .join('\n')
-              : 'No schedules yet.',
+            tasks,
+            text: tasks.length ? JSON.stringify(tasks) : 'No schedules yet.',
           }
         }
-        if (input.action === 'remove') {
+        if (
+          value.unattendedRun ||
+          quiet ||
+          trigger.completedAgents.length ||
+          trigger.message ||
+          value.botTurnTrust !== 'user'
+        )
+          throw new Error('Schedules cannot be changed in an unattended turn. Ask the owner.')
+        if (input.action !== 'create') {
           const task = own().find((item) => item.id === String(input.id || ''))
           if (!task) throw new Error('No such schedule, or it is not yours.')
-          await this.schedules.remove(task.id)
-          return { type: 'schedule', text: `Removed schedule ${task.id}.` }
+          if (input.action === 'remove') {
+            await this.schedules.remove(task.id)
+            return { type: 'schedule', text: `Removed schedule ${task.id}.` }
+          }
+          const saved = await this.schedules.update(task.id, botSchedulePatch(task, input))
+          if (!saved) throw pisperError('not_found', 'schedule')
+          const schedule = botScheduleSummary(saved)
+          return { type: 'schedule', schedule, text: JSON.stringify(schedule) }
         }
-        // 没人在场的运行（定时、别的 Bot 叫起来的）里不建新的定时，避免自己不停地给自己排活。
-        if (value.unattendedRun)
-          throw new Error('Schedules cannot be created in an unattended turn.')
         // 在群里定的：消息里写明是哪个群，到点那一轮才知道往哪个群里说（bot_notify to=group）。
         const origin = this.botChatOrigins?.get(sessionId)
         const where =
@@ -1880,6 +1979,7 @@ export class AgentRuntimeFacade {
         return {
           type: 'schedule',
           id: created?.id,
+          schedule: botScheduleSummary(created),
           text: `Scheduled (${created?.id || 'ok'}): ${created?.frequency || ''} ${created?.date || ''} ${created?.time || ''} ${created?.timezone || ''}. At that time the message arrives here.`,
         }
       },
@@ -2386,12 +2486,16 @@ export class AgentRuntimeFacade {
       enabled: () => Boolean(this.capabilities.features.bots && this.isBetaFeatureEnabled('bots')),
       list: () => this.bots?.list() || [],
       get: (id) => this.bots?.get(id) || null,
-      activity: (botId) => {
+      activity: (botId, source) => {
         const bot = this.bots?.get(botId)
-        return bot ? this.botActivity(bot) : null
+        if (!bot) return null
+        const key = botChannelKey(source)
+        return key
+          ? this.botActivity(bot, [this.bots.channelSession(botId, key)].filter(Boolean))
+          : this.botActivity(bot)
       },
       message: (botId, input) => this.messageBot(botId, input),
-      act: (botId, action) => this.botChannelAction(botId, action),
+      act: (botId, action, source) => this.botChannelAction(botId, action, source),
     }
   }
 
@@ -2442,8 +2546,8 @@ export class AgentRuntimeFacade {
   notifyBotChat(source, text) {
     if (!text || source?.kind !== 'channel' || !source.platform || !source.peerId) return
     if (!this.capabilities.features.bots || !this.isBetaFeatureEnabled('bots')) return
-    void this.channels
-      ?.sendToChat(source.platform, source.peerId, text)
+    return this.channels
+      ?.sendToChat(source.platform, source.peerId, text, source)
       .catch((error) =>
         console.warn(
           '[bots] Could not send to the channel:',
@@ -2467,10 +2571,11 @@ export class AgentRuntimeFacade {
   }
 
   // 聊天里的处理命令：/名字 批准 | 拒绝。发送者已按 Bot 的名单校验过。
-  async botChannelAction(botId, action) {
+  async botChannelAction(botId, action, source) {
     const bot = this.bots.get(botId)
     if (!bot) return botChannelActionReply('', 'no_bot')
-    const sessionId = bot.threadSessionId
+    const key = botChannelKey(source)
+    const sessionId = key ? this.bots.channelSession(botId, key) : bot.threadSessionId
     const approval = sessionId ? this.botWaiting(sessionId).approval : null
     if (!approval) return botChannelActionReply(bot.name, 'nothing')
     if (action === 'approve' && approval.severity === 'critical')

@@ -106,7 +106,10 @@ export function createBotConversationTools({ runtime }) {
       label: 'Schedule a message to yourself',
       description: BOT_SCHEDULE.description,
       parameters: Type.Object({
-        action: Type.String({ enum: ['create', 'list', 'remove'] }),
+        action: Type.String({ enum: ['create', 'list', 'pause', 'resume', 'update', 'remove'] }),
+        pauseDays: Type.Optional(
+          Type.Integer({ minimum: 1, maximum: 365, description: BOT_SCHEDULE.params.pauseDays }),
+        ),
         message: Type.Optional(
           Type.String({
             maxLength: 4000,

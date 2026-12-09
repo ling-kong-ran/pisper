@@ -393,13 +393,28 @@ test('trust waiting for a turn is never loosened by a later source', async () =>
   assert.equal(runtime.takeBotTurnTrust('conv-a'), 'user')
 })
 
-test('a turn that was stopped or failed tells the waiting chats and forgets them', () => {
+test('a failed channel turn reports only its own error and a stop discards queued replies', async () => {
   const runtime = messagingRuntime()
-  runtime.botForSession = () => A
-  const group = { kind: 'channel', platform: 'feishu', peerId: 'g1' }
-  const value = { pendingChatReplies: [group] }
-  runtime.dropBotChatReplies('conv-a', value)
-  assert.deepEqual(value.pendingChatReplies, [])
+  const group = { kind: 'channel', platform: 'feishu', peerId: 'g1', messageId: 'a' }
+  const fail = Promise.withResolvers()
+  const stop = Promise.withResolvers()
+  const secondStarted = Promise.withResolvers()
+  runtime.sessionLifecycle = { abortSession: async () => stop.resolve({ text: 'late' }) }
+  runtime.promptFromChannel = async ({ message }) => {
+    if (message === 'first') return fail.promise
+    assert.equal(message, 'second')
+    secondStarted.resolve()
+    return stop.promise
+  }
+  await runtime.messageBot(A.id, { text: 'first', source: group })
+  await runtime.messageBot(A.id, { text: 'second', source: { ...group, messageId: 'b' } })
+  await runtime.messageBot(A.id, { text: 'third', source: { ...group, messageId: 'c' } })
+  fail.reject(new Error('failed'))
+  await secondStarted.promise
+  await runtime.abortSession('conv-a')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(runtime.botChannelTurns.size, 0)
+  assert.equal(runtime.botChatOrigins.size, 0)
   assert.equal(runtime.notified.length, 1)
   assert.equal(runtime.notified[0].source, group)
   assert.match(runtime.notified[0].text, /小橙/)

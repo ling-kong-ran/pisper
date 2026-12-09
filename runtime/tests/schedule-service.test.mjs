@@ -125,6 +125,76 @@ test('scheduled task records notification delivery failures without changing the
   assert.match(state.tasks[0].lastNotificationError, /weixin: prepare failed/)
 })
 
+test('timed bot pauses survive restarts and expire without replaying missed runs', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-bot-pause-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const options = {
+    path: join(directory, 'schedules.json'),
+    cwd: directory,
+    bots: { enabled: () => true, get: () => ({}) },
+  }
+  const service = new ScheduleService(options)
+  const task = await service.create({
+    targetType: 'bot',
+    botId: 'b1',
+    botMessage: 'test',
+    name: 'check',
+    frequency: 'daily',
+    time: '08:12',
+    timezone: 'UTC',
+  })
+  const pausedUntil = new Date(Date.now() + 86400000).toISOString()
+  await service.update(task.id, { enabled: false, pausedUntil })
+  await service.update(task.id, { time: '15:22' })
+  await service.dispose()
+  const restored = new ScheduleService(options)
+  await restored.init()
+  t.after(() => restored.dispose())
+  assert.equal(restored.state.tasks[0].pausedUntil, pausedUntil)
+  assert.equal(restored.state.tasks[0].nextRunAt, null)
+  restored.state.tasks[0].pausedUntil = new Date(Date.now() - 1).toISOString()
+  await restored.tick()
+  const current = restored.getState().tasks[0]
+  assert.equal(current.enabled, true)
+  assert.equal(current.pausedUntil, undefined)
+  assert.equal(current.nextRunAt.slice(11, 16), '15:22')
+  assert.equal(restored.state.runs.length, 0)
+  await restored.update(task.id, { enabled: false, pausedUntil })
+  assert.equal((await restored.update(task.id, { enabled: true })).pausedUntil, undefined)
+})
+
+test('pausing a running bot task retains the completion and the new schedule', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-bot-busy-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const reply = Promise.withResolvers()
+  const service = new ScheduleService({
+    path: join(directory, 'schedules.json'),
+    cwd: directory,
+    bots: {
+      enabled: () => true,
+      get: () => ({ enabled: true, name: 'Bot' }),
+      message: () => reply.promise,
+    },
+  })
+  const task = await service.create({
+    name: 'check',
+    targetType: 'bot',
+    botId: 'b1',
+    botMessage: 'check',
+    frequency: 'daily',
+  })
+  await service.runNow(task.id)
+  await service.update(task.id, { enabled: false, time: '11:22' })
+  reply.resolve({ sessionId: 's', status: 'started' })
+  await Promise.all([...service.executions])
+  const saved = service.getState().tasks[0]
+  assert.equal(saved.lastStatus, 'completed')
+  assert.equal(saved.enabled, false)
+  assert.equal(saved.nextRunAt, null)
+  assert.equal(saved.time, '11:22')
+  await service.dispose()
+})
+
 test('next run calculation supports daily, weekly and monthly schedules', () => {
   const from = new Date('2026-07-18T10:00:00.000Z')
   assert.equal(

@@ -107,6 +107,54 @@ function fakeRuntime({
 
 const channel = { kind: 'channel', platform: 'feishu', peerId: 'chat-1', chatType: 'p2p' }
 
+test('two groups get separate turns, scoped approvals and one response per original message', async () => {
+  const replies = []
+  const turns = new Map()
+  const runtime = fakeRuntime({
+    bots: [bot('小橙', { threadSessionId: 'existing' })],
+    prompt: async ({ message }) => {
+      const turn = deferred()
+      turns.set(message, turn)
+      return turn.promise
+    },
+  })
+  const bindings = new Map()
+  runtime.bots.channelSession = (_, key) => bindings.get(key)
+  runtime.bots.bindChannel = async (_, key, id) => bindings.set(key, id)
+  runtime.createSession = async () => {
+    const id = 'group-' + runtime.pendingSessions.size
+    runtime.pendingSessions.set(id, {})
+    return { id }
+  }
+  runtime.channels.sendToChat = async (_, peerId, text, source) =>
+    replies.push([peerId, source.messageId, text])
+  const send = (peerId, messageId) =>
+    runtime.messageBot('小橙', {
+      text: messageId,
+      source: { ...channel, chatType: 'group', peerId, messageId },
+    })
+  const [a, b, c] = await Promise.all([send('A', 'first'), send('B', 'second'), send('A', 'third')])
+  assert.notEqual(a.sessionId, b.sessionId)
+  assert.equal(a.sessionId, c.sessionId)
+  assert.equal(c.status, 'queued')
+  assert.equal(bindings.size, 2)
+  assert.equal(turns.size, 2)
+  runtime.botWaiting = (id) => ({ approval: { id: 'approve-' + id } })
+  await runtime.botChannelAction('小橙', 'approve', { ...channel, chatType: 'group', peerId: 'B' })
+  assert.deepEqual(runtime.calls.at(-1), ['resolve', b.sessionId, 'approve-' + b.sessionId, true])
+  turns.get('second').resolve({ text: 'working… B only', finalText: 'B only' })
+  turns.get('first').resolve({ text: 'A only' })
+  await new Promise((resolve) => setImmediate(resolve))
+  turns.get('third').resolve({ text: 'A again' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(replies, [
+    ['B', 'second', 'B only'],
+    ['A', 'first', 'A only'],
+    ['A', 'third', 'A again'],
+  ])
+  assert.equal(runtime.botChatOrigins.size, 0)
+})
+
 test('a new bot opens its own session with its folder, permission and model', async () => {
   const runtime = fakeRuntime({ bots: [] })
   const created = await runtime.createBot({ name: '巡检', workspace: { cwd: '/repo' } })

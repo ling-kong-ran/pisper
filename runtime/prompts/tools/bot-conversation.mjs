@@ -34,7 +34,7 @@ export const BOT_SETTINGS = Object.freeze({
 
 export const BOT_SCHEDULE = Object.freeze({
   description:
-    'Schedule a message to yourself, for anything that should happen later or repeatedly ("in an hour, check CI"; "every Friday, follow skill X"). At that time the message arrives in this conversation and you act on it. Never start a job that just waits. Also lists and removes your own schedules.',
+    'Manage your named reminders. Use list to identify a task, pause (optionally with pauseDays), resume, update its time/date/weekday in its saved timezone, or remove only when explicitly asked to delete. Report the returned state and next run. Use create for new reminders. Never start a job that just waits. Built-in inspections and daily briefs use bot_settings.',
   params: {
     message: 'What you want to be told / asked to do at that time.',
     inMinutes: 'Once, this many minutes from now.',
@@ -42,7 +42,9 @@ export const BOT_SCHEDULE = Object.freeze({
     time: 'HH:MM, local time.',
     repeat: 'Repeat daily or weekly at time instead of once.',
     weekday: '0 = Sunday.',
-    id: 'Schedule id, for remove.',
+    id: 'Existing schedule id for pause, resume, update or remove.',
+    pauseDays:
+      'Pause a recurring task for this number of days, then resume its normal schedule. Omit to pause indefinitely.',
   },
 })
 

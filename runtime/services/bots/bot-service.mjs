@@ -1,6 +1,6 @@
 // BotService：Bot 注册表的唯一权威（B1）。负责持久化、名字与默认聊天的全局唯一、目录解析，
 // 以及删除前的占用检查。任务（BotTask）与触发在后续阶段接入，这里只通过 isBusy 回调询问。
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { pathWithinRoots } from './environment-service.mjs'
 import { readJson, writeJsonAtomic } from '../../storage/json-file.mjs'
 import { pisperError } from '../../../shared/errors.mjs'
@@ -14,6 +14,20 @@ function clone(value) {
 
 function newBotId() {
   return `bot_${randomBytes(9).toString('base64url')}`
+}
+
+// 绑定只保存在注册表，避免把聊天标识随 Bot 详情返回给客户端。
+export function botChannelKey(source) {
+  if (
+    !source ||
+    (source.chatType !== 'group' && !(source.chatType === 'p2p' && source.fromOwner === false))
+  )
+    return ''
+  if (!source.platform || !source.peerId)
+    throw pisperError('invalid', 'bot', 'missing chat identity')
+  return createHash('sha256')
+    .update(JSON.stringify([source.platform, source.chatType, String(source.peerId)]))
+    .digest('hex')
 }
 
 export class BotService {
@@ -31,6 +45,7 @@ export class BotService {
     this.isBusy = isBusy
     this.now = now
     this.bots = []
+    this.channelThreads = new Map()
     this.writeQueue = Promise.resolve()
   }
 
@@ -58,10 +73,31 @@ export class BotService {
       }
     }
     this.bots = bots
+    this.channelThreads.clear()
+    const used = new Set(bots.map((bot) => bot.threadSessionId))
+    for (const bot of bots) {
+      const threads = new Map()
+      for (const [key, id] of Object.entries(stored?.channelThreads?.[bot.id] || {})) {
+        if (
+          !/^[a-f0-9]{64}$/.test(key) ||
+          typeof id !== 'string' ||
+          !/^[a-zA-Z0-9_-]{1,200}$/.test(id) ||
+          used.has(id)
+        )
+          continue
+        threads.set(key, id)
+        used.add(id)
+      }
+      if (threads.size) this.channelThreads.set(bot.id, threads)
+    }
   }
 
   save() {
     const snapshot = { version: STORE_VERSION, bots: clone(this.bots) }
+    if (this.channelThreads.size)
+      snapshot.channelThreads = Object.fromEntries(
+        [...this.channelThreads].map(([id, threads]) => [id, Object.fromEntries(threads)]),
+      )
     this.writeQueue = this.writeQueue
       .catch(() => {})
       .then(() => writeJsonAtomic(this.path, snapshot, { mode: 0o600 }))
@@ -81,8 +117,34 @@ export class BotService {
   // 不走 list()（它把全部 Bot 连同指令深拷贝一遍）。
   forSession(sessionId) {
     if (!sessionId) return null
-    const bot = this.bots.find((item) => item.threadSessionId === sessionId)
+    const bot = this.bots.find(
+      (item) =>
+        item.threadSessionId === sessionId || this.channelSessionIds(item.id).includes(sessionId),
+    )
     return bot ? clone(bot) : null
+  }
+
+  channelSessionIds(botId) {
+    return Array.from(this.channelThreads.get(botId)?.values() || [])
+  }
+
+  channelSession(botId, key) {
+    return this.channelThreads.get(botId)?.get(key)
+  }
+
+  async bindChannel(botId, key, sessionId) {
+    if (!this.get(botId)) throw pisperError('not_found', 'bot')
+    const threads = this.channelThreads.get(botId) || new Map()
+    const previous = threads.get(key)
+    threads.set(key, sessionId)
+    this.channelThreads.set(botId, threads)
+    try {
+      await this.save()
+    } catch (error) {
+      if (previous) threads.set(key, previous)
+      else threads.delete(key)
+      throw error
+    }
   }
 
   // 名字全局唯一；一个聊天最多一个默认 Bot（否则 @Pisper 不点名时不知道该交给谁）。
@@ -165,6 +227,7 @@ export class BotService {
     if (await this.isBusy(id))
       throw pisperError('busy', 'bot', 'stop or finish its jobs and approvals first')
     this.bots.splice(index, 1)
+    this.channelThreads.delete(id)
     await this.save()
     return true
   }

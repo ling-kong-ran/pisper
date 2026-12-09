@@ -70,3 +70,82 @@ export function botScheduleInput({ bot, input, now = Date.now(), timezone = loca
 
 // 问题卡片的回答说回对话的那句话在 runtime/prompts/bots.mjs，这里按原名转出。
 export { botAnswerText } from '../../prompts/bots.mjs'
+
+// 局部更新保留消息、目标、时区、群和创建者。
+export function botSchedulePatch(task, input, now = Date.now()) {
+  const invalid = (detail) => {
+    throw pisperError('invalid', 'schedule', detail)
+  }
+  if (input.action === 'resume') return { enabled: true }
+  if (input.action === 'pause') {
+    if (input.pauseDays == null) return { enabled: false, pausedUntil: null }
+    if (
+      task.frequency === 'once' ||
+      !Number.isInteger(input.pauseDays) ||
+      input.pauseDays < 1 ||
+      input.pauseDays > 365
+    )
+      invalid('pauseDays requires a recurring task and 1 to 365 days')
+    return { enabled: false, pausedUntil: new Date(now + input.pauseDays * 86400000).toISOString() }
+  }
+  if (
+    input.action !== 'update' ||
+    input.inMinutes != null ||
+    input.repeat != null ||
+    input.message != null ||
+    input.pauseDays != null
+  )
+    invalid('update accepts time, date or weekday only')
+  const patch = {}
+  if (input.time != null) {
+    if (
+      task.frequency === 'interval' ||
+      typeof input.time !== 'string' ||
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time)
+    )
+      invalid('time requires a clock-based schedule and HH:MM')
+    patch.time = input.time
+  }
+  if (input.date != null) {
+    if (
+      task.frequency !== 'once' ||
+      typeof input.date !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(input.date) ||
+      !Number.isFinite(Date.parse(input.date)) ||
+      new Date(input.date).toISOString().slice(0, 10) !== input.date
+    )
+      invalid('date requires a one-time task and a valid YYYY-MM-DD date')
+    patch.date = input.date
+  }
+  if (input.weekday != null) {
+    if (
+      task.frequency !== 'weekly' ||
+      !Number.isInteger(input.weekday) ||
+      input.weekday < 0 ||
+      input.weekday > 6
+    )
+      invalid('weekday requires a weekly task and 0 to 6')
+    patch.dayOfWeek = input.weekday
+  }
+  if (!Object.keys(patch).length) invalid('provide time, date or weekday')
+  return patch
+}
+
+export function botScheduleSummary(task) {
+  return {
+    id: task.id,
+    name: task.name,
+    message: task.botMessage,
+    enabled: task.enabled,
+    frequency: task.frequency,
+    timezone: task.timezone,
+    nextRunAt: task.nextRunAt ?? null,
+    pausedUntil: task.pausedUntil ?? null,
+    ...(task.frequency === 'interval'
+      ? { intervalValue: task.intervalValue, intervalUnit: task.intervalUnit }
+      : { time: task.time }),
+    ...(task.frequency === 'once' && { date: task.date }),
+    ...(task.frequency === 'weekly' && { weekday: task.dayOfWeek }),
+    ...(task.frequency === 'monthly' && { dayOfMonth: task.dayOfMonth }),
+  }
+}

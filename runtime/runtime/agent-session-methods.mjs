@@ -98,9 +98,11 @@ export const agentSessionMethods = {
     if (!this.bots) return new Map()
     const threads = new Map()
     const bots = this.bots.list()
-    for (const bot of bots)
-      if (bot.threadSessionId)
-        threads.set(bot.threadSessionId, { botId: bot.id, cwd: bot.workspace?.cwd || '' })
+    for (const bot of bots) {
+      const ids = [bot.threadSessionId, ...(this.bots.channelSessionIds?.(bot.id) || [])]
+      for (const id of ids)
+        if (id) threads.set(id, { botId: bot.id, cwd: bot.workspace?.cwd || '' })
+    }
     for (const room of this.rooms?.list() || [])
       for (const seat of this.rooms.sessionsOfRoom(room.id)) {
         const bot = bots.find((item) => item.id === seat.botId)

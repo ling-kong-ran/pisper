@@ -913,14 +913,20 @@ export class ChannelService {
         await gateway.send(message, { text: refusalText(bot, 'admin_only') })
         return true
       }
+      const source = {
+        platform,
+        peerId: String(message.peerId),
+        chatType: message.chatType === 'p2p' ? 'p2p' : 'group',
+        fromOwner: Boolean(ownerId) && String(message.senderId || '') === String(ownerId),
+      }
       if (action) {
         const reply = await this.bots
-          .act(bot.id, action)
+          .act(bot.id, action, source)
           .catch((error) => (error instanceof Error ? error.message : String(error)))
         await gateway.send(message, { text: reply })
         return true
       }
-      const activity = this.bots.activity(bot.id)
+      const activity = this.bots.activity(bot.id, source)
       await gateway.send(message, { text: botStatusText(bot, activity) })
       return true
     }
@@ -978,10 +984,24 @@ export class ChannelService {
     this.botMenus.set(key, { botId, expiresAt: now + BOT_MENU_TTL_MS })
   }
 
+  // 排队期间可能换了渠道账号、移除了聊天规则或收回了指令权限。
+  canRunBotRequest(bot, source) {
+    const connection = this.state.connections[source.platform]
+    if (!bot?.enabled || !connection?.enabled || !this.bots?.enabled()) return false
+    const ownerId = ownerIdOf(source.platform, connection)
+    if (source.fromOwner !== (Boolean(ownerId) && source.senderId === String(ownerId))) return false
+    const { role } = botAccess(bot, source, { ownerId })
+    if (!role) return false
+    if (!source.command) return role === 'admin'
+    return botCommandsFor(bot, role).some(
+      (command) => command.name === source.command && command.kind !== 'reply',
+    )
+  }
+
   async sendToBot(platform, message, ownerId, bot, text, commandName) {
     const gateway = this.gateways[platform]
     try {
-      // 话直接进 Bot 的长期会话；这一轮说完，回复由 Runtime 发回这个聊天（B5）。
+      // 保留原消息标识，让 Runtime 按这条消息的来源回复。
       const sent = await this.bots.message(bot.id, {
         text,
         source: {
@@ -992,6 +1012,7 @@ export class ChannelService {
           senderId: String(message.senderId || ''),
           senderName: String(message.senderName || '').slice(0, 40),
           messageId: String(message.messageId || ''),
+          ...(message.contextToken ? { contextToken: message.contextToken } : {}),
           // 渠道绑定的用户本人：Bot 把他的话当用户的话记，其他人的话只算外部说法。
           fromOwner: Boolean(ownerId) && String(message.senderId || '') === String(ownerId),
           ...(commandName ? { command: commandName } : {}),
@@ -1012,9 +1033,20 @@ export class ChannelService {
   }
 
   // 主动发到某个聊天（B5 回推）：用叫 Bot 时记下的上下文，没有时退回已保存的会话作用域。
-  async sendToChat(platform, peerId, text) {
+  async sendToChat(platform, peerId, text, source) {
     const connection = this.state.connections[platform]
     if (!connection?.enabled || !this.gateways[platform]) return false
+    if (
+      (source?.messageId || source?.contextToken) &&
+      source.platform === platform &&
+      source.peerId === peerId
+    ) {
+      await this.gateways[platform].send(
+        source,
+        platform === 'feishu' ? { markdown: text } : { text },
+      )
+      return true
+    }
     const key = scopeKey(platform, peerId)
     const scope = {
       platform,
