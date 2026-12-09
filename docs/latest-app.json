@@ -1,9 +1,9 @@
 {
-  "version": "0.1.100",
-  "tag": "app-v0.1.100",
-  "url": "https://github.com/ling-kong-ran/pisper/releases/tag/app-v0.1.100",
+  "version": "0.1.101",
+  "tag": "app-v0.1.101",
+  "url": "https://github.com/ling-kong-ran/pisper/releases/tag/app-v0.1.101",
   "apk": "app-universal-release-signed.apk",
   "ipa": "pisper-ios-unsigned.ipa",
-  "notes": "## Pisper App 0.1.100\n\n- 发布日期：2026-12-09（北京时间）\n- 发布标签：`app-v0.1.100`\n- 对比基线：`app-v0.1.99`\n\n## 更新内容\n\n### 新增功能\n\n- feat(compaction): queue sends during compact and accept token thresholds\n\n### 问题修复\n\n- fix(compaction): retain queued inputs and validate editable token thresholds\n\n### 其他变更\n\n- test(compaction): keep existing queue call shapes the guards check\n\n## 升级说明\n\n- Android 安装包（APK，已签名）与 iOS 构建产物见 Release 附件。\n- iOS 产物为未签名构建，需使用 AltStore、Sideloadly 或开发者账号重新签名后安装。\n\n## 完整变更\n\n- [查看完整变更](https://github.com/ling-kong-ran/pisper/compare/app-v0.1.99...app-v0.1.100)\n- [构建源提交](https://github.com/ling-kong-ran/pisper/commit/a38e6efaf257e06243ef9dd36a062d588747b456)",
+  "notes": "## Pisper App 0.1.101\n\n- 发布日期：2026-12-09（北京时间）\n- 发布标签：`app-v0.1.101`\n- 对比基线：`app-v0.1.100`\n\n## 更新内容\n\n### 新增功能\n\n- feat(bots): track runs, retry failed deliveries, restore changes and evaluate tool use\n- feat(bots): manage reminder times and isolate channel conversations and replies\n\n### 问题修复\n\n- fix(chat): share the input queue across manual and automatic compaction\n\n## 升级说明\n\n- Android 安装包（APK，已签名）与 iOS 构建产物见 Release 附件。\n- iOS 产物为未签名构建，需使用 AltStore、Sideloadly 或开发者账号重新签名后安装。\n\n## 完整变更\n\n- [查看完整变更](https://github.com/ling-kong-ran/pisper/compare/app-v0.1.100...app-v0.1.101)\n- [构建源提交](https://github.com/ling-kong-ran/pisper/commit/a796f0bc6fc595acf55d9f51c18df19615c238bb)",
   "releaseDate": "2026-12-09"
 }
