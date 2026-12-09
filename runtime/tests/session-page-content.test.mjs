@@ -117,7 +117,12 @@ test('session composer wiring: ↵ queues for the next step, ⌥↵ sends now, E
   ])
   // 运行中提交走 /input，方式由输入框决定（参考 Claude）：会话页默认排队（steer，当前这一步走完就送达），
   // ⌥↵ / 长按 / “立即发送”记成 interrupt（打断当前这一步）；旧 Runtime 没有这项能力时退回排队。
-  assert.match(composer, /onQueue\?\.\(value, selection\.attachments, runningBehavior, accept\)/)
+  assert.match(
+    composer,
+    /const queueForCompaction = Boolean\(compaction\?\.active \|\| compactingManually\)/,
+  )
+  assert.match(composer, /const behavior = queueForCompaction \? 'followUp' : runningBehavior/)
+  assert.match(composer, /onQueue\?\.\(value, selection\.attachments, behavior, accept\)/)
   assert.match(focus, /useRef<'steer' \| 'interrupt'>\('steer'\)/)
   assert.match(focus, /const sendNowBehavior = interruptAvailable \? 'interrupt' : 'steer'/)
   assert.match(focus, /runningBehaviorRef\.current = sendNowBehavior/)

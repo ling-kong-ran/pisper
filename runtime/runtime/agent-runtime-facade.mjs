@@ -687,15 +687,6 @@ export class AgentRuntimeFacade {
     throw pisperError(admission.timedOut ? 'timeout' : 'cancelled', 'session')
   }
 
-  // 手动压缩没有正在跑的回合，但上下文正在被改写：这时开新的一轮会和摘要抢同一个会话。
-  // 只在「压缩中、且没有真正的运行」时排队；运行中的自动压缩仍走原来的 busy / followUp。
-  compactionAcceptsQueue(sessionId) {
-    if (!sessionId || this.startingRuns.has(sessionId)) return false
-    const resident = this.sessions.get(sessionId)
-    if (this.sessionLifecycle.sessionEngineRunIsActive(sessionId, resident)) return false
-    return Boolean(this.liveSessions.get(sessionId)?.compaction?.active)
-  }
-
   async queuePromptDuringCompaction(sessionId, options) {
     const message = typeof options.message === 'string' ? options.message : ''
     const queued = await this.queueSessionMessage(sessionId, {
@@ -726,31 +717,33 @@ export class AgentRuntimeFacade {
     if (this.sessionTrash?.has(requestedId)) throw pisperError('not_found', 'session')
     const message = typeof options.message === 'string' ? options.message : ''
     // 内部续写（目标、团队）不是用户在压缩时发出的那句话，不能塞进压缩后的队列。
-    if (
-      requestedId &&
-      !isInternalParentMessage(message) &&
-      this.compactionAcceptsQueue(requestedId)
-    ) {
+    const resident = this.sessions.get(requestedId)
+    const gate = resident?.compactionGate
+    if (gate && !isInternalParentMessage(message)) {
       // 渠道要等真正的回复；带权限、工具、目标或平台约束的请求也要保留整轮参数。
       // 只有普通交互消息可以安全地交给 SDK 的文本/附件队列。
-      const finished = this.sessions.get(requestedId)?.manualCompactionFinished
       if (
-        finished &&
-        (options.needsReply ||
-          options.allowedToolNames ||
-          options.unattended ||
-          options.isolatedContext ||
-          options.goalMode ||
-          options.teamMode ||
-          options.mobileClient ||
-          options.requestedToolNames?.length)
+        options.needsReply ||
+        options.allowedToolNames ||
+        options.unattended ||
+        options.isolatedContext ||
+        options.goalMode ||
+        options.teamMode ||
+        options.mobileClient ||
+        options.requestedToolNames?.length
       ) {
-        await finished
+        await gate.finished
+        // 独立权限或回复流只能在自己的回合中使用。若已有回合在消费队列，等它交还会话。
+        for (;;) {
+          const owner =
+            this.startingRuns.get(requestedId) || this.sessions.get(requestedId)?.prepareGeneration
+          if (!owner?.finished) break
+          await owner.finished.catch(() => {})
+        }
         return this.streamPromptTimed(options)
       }
       return this.queuePromptDuringCompaction(requestedId, options)
     }
-    const resident = this.sessions.get(requestedId)
     if (
       requestedId &&
       (this.startingRuns.has(requestedId) ||
@@ -794,7 +787,11 @@ export class AgentRuntimeFacade {
     )
     this.preparationCancels.add(starting.cancel)
     try {
-      return await waitWithSignal(this.runStartedPrompt(options, starting), controller.signal)
+      starting.finished = waitWithSignal(
+        this.runStartedPrompt(options, starting),
+        controller.signal,
+      )
+      return await starting.finished
     } finally {
       clearTimeout(timer)
       this.preparationCancels.delete(starting.cancel)
@@ -805,6 +802,8 @@ export class AgentRuntimeFacade {
         this.streamProjection.invalidate(starting.id)
       }
       finishRunStartTiming('ended')
+      if (!starting.aborted && this.sessions.get(starting.id)?.compactionInputIds)
+        this.drainCompactionInputQueue(starting.id)
       // 超时留下错误，不把空会话删掉；只有用户在准备阶段主动停止才收掉空白新会话。
       if (!this.roomsClosing && starting.id && starting.aborted && !starting.timedOut)
         void this.discardStoppedEmptySession(starting.id)
@@ -904,6 +903,7 @@ export class AgentRuntimeFacade {
         // 超时路径已经放下 runActive 并通知了队列；这里只收自己仍持有的这一轮。
         if (ownsRun) {
           value.runActive = false
+          if (value.abortedAt || value.forceDisposed) delete value.compactionInputIds
           // 运行收尾的两次落盘发生在 done/error 帧之后：落盘慢于看板 flush 时，最后一帧
           // 仍读到 runActive=true。这里在真正放下运行标记后再失效一次活动投影，
           // 经 onInvalidate 让看板事件流补发一帧“已结束”，/live 缓存也随之失效。

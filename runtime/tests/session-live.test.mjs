@@ -606,6 +606,7 @@ test('stream completion publishes an authoritative terminal snapshot', async (t)
       session.isStreaming = true
       for (const listener of listeners) listener({ type: 'agent_start' })
       for (const listener of listeners) listener({ type: 'compaction_start', reason: 'threshold' })
+      assert.ok(runtime.sessions.get(session.sessionId).compactionGate)
       for (const listener of listeners)
         listener({
           type: 'compaction_end',

@@ -377,7 +377,7 @@ export function ComposerTray({
                     className={TRAY_ACTION_CLASS}
                     aria-label={t('board:composer.sendQueuedNow')}
                     title={t('board:composer.sendQueuedNow')}
-                    disabled={unavailable}
+                    disabled={unavailable || compacting}
                     data-queued-send-now
                     onClick={() => onSendNow(inputId)}
                   >

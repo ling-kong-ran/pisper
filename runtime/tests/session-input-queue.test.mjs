@@ -274,6 +274,107 @@ test('messages sent during manual compaction queue and run after it finishes', a
   assert.match(session.agent.followUpQueue.messages[0].content[0].text, /from the composer/)
 })
 
+for (const reason of ['threshold', 'overflow']) {
+  test(`messages submitted during ${reason} compaction wait in the current run's Pi queue`, async (t) => {
+    const { runtime, session, enqueue } = await sdkQueue(t)
+    const id = session.sessionId
+    const value = runtime.sessions.get(id)
+    const live = runtime.liveSessions.get(id)
+    runtime.beginSessionCompaction(value, live, reason, new Date().toISOString())
+    runtime.interruptForInput = () => assert.fail('compaction was interrupted')
+    const first = await enqueue('after the summary', 'interrupt')
+    const second = await runtime.streamPrompt({ sessionId: id, message: 'then this', send() {} })
+    assert.equal(runtime.sendQueuedSessionMessageNow(id, second.inputId).sent, false)
+    assert.deepEqual(
+      queuedSessionInputs(session).map(({ id, behavior }) => [id, behavior]),
+      [
+        [first.inputId, 'followUp'],
+        [second.inputId, 'followUp'],
+      ],
+    )
+    assert.equal(runtime.withdrawSessionMessage(id, second.inputId).removed, true)
+    runtime.streamPrompt = () => assert.fail('started a duplicate run')
+    runtime.endSessionCompaction(value, live)
+    assert.equal(session.agent.followUpQueue.drain()[0].content[0].text, 'after the summary')
+    live.streaming = session._isAgentRunActive = false
+    runtime.drainCompactionInputQueue(id)
+    assert.deepEqual(queuedSessionInputs(session), [])
+  })
+}
+
+test('the end of the owning run resumes an unconsumed compaction input exactly once', async (t) => {
+  const { runtime, session, enqueue } = await sdkQueue(t)
+  const id = session.sessionId
+  const value = runtime.sessions.get(id)
+  const live = runtime.liveSessions.get(id)
+  const entered = Promise.withResolvers()
+  const finishRun = Promise.withResolvers()
+  const delivered = Promise.withResolvers()
+  const started = []
+  live.streaming = session._isAgentRunActive = false
+  runtime.getOrCreateSession = async () => value
+  runtime.runSessionPrompt = async (_, options) => {
+    started.push(options.message)
+    if (options.message === 'initial') {
+      runtime.beginSessionCompaction(value, live, 'overflow', new Date().toISOString())
+      entered.resolve()
+      await finishRun.promise
+    } else {
+      options.compactionQueueDelivery.accept()
+      delivered.resolve()
+    }
+  }
+  const initial = runtime.streamPrompt({ sessionId: id, message: 'initial', send() {} })
+  await entered.promise
+  assert.equal((await enqueue('deferred', 'interrupt')).behavior, 'followUp')
+  runtime.endSessionCompaction(value, live)
+  assert.deepEqual(started, ['initial'])
+  finishRun.resolve()
+  await initial
+  await delivered.promise
+  assert.deepEqual(started, ['initial', 'deferred'])
+  assert.deepEqual(queuedSessionInputs(session), [])
+})
+
+test('a scoped request during automatic compaction waits for the owning run and retains its options', async (t) => {
+  const { runtime, session } = await sdkQueue(t)
+  const id = session.sessionId
+  const live = runtime.liveSessions.get(id)
+  const value = runtime.sessions.get(id)
+  const entered = Promise.withResolvers()
+  const finishRun = Promise.withResolvers()
+  const admitted = []
+  live.streaming = session._isAgentRunActive = false
+  runtime.getOrCreateSession = async () => value
+  runtime.runSessionPrompt = async (_, options) => {
+    admitted.push(options)
+    if (options.message === 'initial') {
+      runtime.beginSessionCompaction(value, live, 'threshold', new Date().toISOString())
+      entered.resolve()
+      await finishRun.promise
+    }
+  }
+  const initial = runtime.streamPrompt({ sessionId: id, message: 'initial', send() {} })
+  await entered.promise
+  const scoped = {
+    sessionId: id,
+    message: 'scoped',
+    needsReply: true,
+    allowedToolNames: [],
+    send() {},
+  }
+  const pending = runtime.streamPrompt(scoped)
+  runtime.endSessionCompaction(value, live)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(admitted.length, 1)
+  finishRun.resolve()
+  await Promise.all([initial, pending])
+  assert.equal(admitted.length, 2)
+  assert.equal(admitted[1].allowedToolNames, scoped.allowedToolNames)
+  assert.equal(admitted[1].send, scoped.send)
+  assert.equal(session.pendingMessageCount, 0)
+})
+
 test('an input handler finishing after compaction wakes its accepted message exactly once', async (t) => {
   const { runtime, session, releaseCompact, compacting } = await startManualCompaction(t)
   const entered = Promise.withResolvers()

@@ -252,7 +252,7 @@ export class SessionLifecycle {
   sessionRuntimeIsProtected(id, value) {
     return Boolean(
       this.sessionRunIsActive(id, value) ||
-      value?.manualCompactionFinished ||
+      value?.compactionGate ||
       value?.compactionQueueWriters ||
       value?.session?.pendingMessageCount ||
       this.getGoals().get(id)?.status === 'active' ||

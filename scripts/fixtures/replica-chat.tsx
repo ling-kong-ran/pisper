@@ -136,6 +136,7 @@ const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false 
 export function Fixture() {
   const [sessionId, setSessionId] = useState('fixture-a')
   const [streaming, setStreaming] = useState(false)
+  const [compaction, setCompaction] = useState<EntityRecord | null>(null)
   const [queued, setQueued] = useState<EntityRecord[]>([])
   const [ran, setRan] = useState(false)
   const [approvals, setApprovals] = useState<EntityRecord[]>(initialApprovals)
@@ -173,6 +174,7 @@ export function Fixture() {
     approvals,
     activityFeed: streaming ? runningFeed : [],
     queuedInputs: queued,
+    compaction,
     runStartedAt: streaming ? new Date(Date.now() - 192_000).toISOString() : null,
     streaming,
     onModelChange: noop,
@@ -238,6 +240,7 @@ export function Fixture() {
   Object.assign(window, {
     replicaChat: {
       evidence,
+      setCompaction,
       switchSession: () => setSessionId((id) => (id === 'fixture-a' ? 'fixture-b' : 'fixture-a')),
       history: () =>
         setHistory({

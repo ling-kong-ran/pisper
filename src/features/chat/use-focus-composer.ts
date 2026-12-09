@@ -177,8 +177,8 @@ export function useFocusComposer({
     event.preventDefault()
     if (pendingSubmissionRef.current || stopping || selection.preparingAttachments?.length) return
     if (!value.trim() && !selection.attachments.length && !invocation) return
-    // 手动压缩没有正在跑的回合，但上下文正在被改写：按排队收下，压缩结束后再开一轮。
-    const queueForCompaction = Boolean(!streaming && (compaction?.active || compactingManually))
+    // 上下文正在改写时，普通发送和插话都排队。
+    const queueForCompaction = Boolean(compaction?.active || compactingManually)
     if (
       (streaming || queueForCompaction) &&
       ((!value.trim() && !selection.attachments.length) || !onQueue)
@@ -210,13 +210,8 @@ export function useFocusComposer({
     else setSubmitting(true)
     try {
       if (streaming || queueForCompaction) {
-        // 压缩中固定 followUp：这一步还没开始，steer / interrupt 都送不进去。
-        if (
-          queueForCompaction
-            ? await onQueue?.(value, selection.attachments, 'followUp', accept)
-            : await onQueue?.(value, selection.attachments, runningBehavior, accept)
-        )
-          accept()
+        const behavior = queueForCompaction ? 'followUp' : runningBehavior
+        if (await onQueue?.(value, selection.attachments, behavior, accept)) accept()
         return
       }
       const pendingGoalPause = goalPausePromiseRef.current

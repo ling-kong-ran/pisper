@@ -211,7 +211,6 @@ import {
   pushLiveActivity,
   queuedSessionInputs,
   setLiveActivity,
-  startedCompaction,
   textFromContent,
 } from './stream-projection.mjs'
 import { archivePreviewImagePart, dispatchToolPreviewImage } from './tool-preview-images.mjs'
@@ -3225,7 +3224,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         }
       } else if (event.type === 'compaction_start') {
         // 上下文压缩开始/结束：同步 live 状态并广播。
-        live.compaction = startedCompaction(event.reason, live.lastActivityAt)
+        this.beginSessionCompaction(value, live, event.reason, live.lastActivityAt)
         setLiveActivity(live, {
           type: 'compaction',
           compaction: live.compaction,
@@ -3245,6 +3244,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         }
       } else if (event.type === 'compaction_end') {
         live.compaction = finishedCompaction(live.compaction, event, live.lastActivityAt)
+        this.endSessionCompaction(value, live)
         live.contextUsage = this.compactionAwareContextUsage(session, live.compaction)
         emit('compaction_end', live.compaction)
         emit('context_usage', live.contextUsage)
@@ -3617,8 +3617,13 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         compactionQueueDelivery.restore(error)
         live.queuedInputs = queuedSessionInputs(session)
       } else {
-        session.clearQueue?.()
-        live.queuedInputs = []
+        const queued = queuedSessionInputs(session)
+        if (!value.abortedAt && queued.some((input) => value.compactionInputIds?.has(input.id))) {
+          live.queuedInputs = queued
+        } else {
+          session.clearQueue?.()
+          live.queuedInputs = []
+        }
       }
       live.error = error instanceof Error ? error.message : String(error)
       const finishedAt = live.streaming ? finishLiveRun(live.error) : live.finishedAt
@@ -3656,6 +3661,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       // 无论成败：退订事件、清理发射器，并在 60 秒后移除 live 状态（延迟是为了
       // 让前端有足够时间消费完成事件后再从实时视图回落到历史视图）。
       unsubscribe()
+      this.endSessionCompaction(value, live)
       dropToolUpdates()
       detachMobileOperations()
       this.permissions.detachEmitter(session.sessionId, emit)
