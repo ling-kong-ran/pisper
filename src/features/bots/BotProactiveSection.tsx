@@ -6,6 +6,7 @@ import { AppSelect } from '@/components/AppSelect'
 import { SettingsRow } from '@/components/app/SettingsRow'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { RunHistory } from './BotHistory'
 import { BOT_PROACTIVE_HOURS, type Bot, type BotProactive } from './bots-api'
 
 export function BotProactiveSection({
@@ -33,7 +34,9 @@ export function BotProactiveSection({
             onCheckedChange={(enabled) => onSave({ enabled })}
           />
         }
-      />
+      >
+        <RunHistory taskId="check" />
+      </SettingsRow>
       {bot.proactive.enabled && (
         <SettingsRow
           nested
@@ -68,7 +71,9 @@ export function BotProactiveSection({
             onCheckedChange={(brief) => onSave({ brief })}
           />
         }
-      />
+      >
+        <RunHistory taskId="brief" />
+      </SettingsRow>
       {bot.proactive.brief && (
         <SettingsRow
           nested

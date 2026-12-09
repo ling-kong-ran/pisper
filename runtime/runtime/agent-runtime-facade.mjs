@@ -385,6 +385,7 @@ export class AgentRuntimeFacade {
     const inbox = this.botChannelTurns?.get(id)
     if (inbox) {
       inbox.cancelled = true
+      for (const item of inbox.pending) item.schedule?.resolve({ error: 'Cancelled' })
       inbox.pending.length = 0
     }
     return this.sessionLifecycle.abortSession(id)
@@ -1602,7 +1603,7 @@ export class AgentRuntimeFacade {
   }
 
   // 每个渠道请求独占自己的回复流，同一聊天串行，不同聊天可以并发。
-  queueBotChannelTurn(bot, sessionId, source, message) {
+  queueBotChannelTurn(bot, sessionId, source, message, schedule) {
     const turns = (this.botChannelTurns ??= new Map())
     const active = turns.get(sessionId)
     const owner =
@@ -1614,10 +1615,10 @@ export class AgentRuntimeFacade {
     )
       return { sessionId, status: 'busy' }
     if (active) {
-      active.pending.push({ source, message })
+      active.pending.push({ source, message, schedule })
       return { sessionId, status: 'queued' }
     }
-    const inbox = { pending: [{ source, message }], cancelled: false }
+    const inbox = { pending: [{ source, message, schedule }], cancelled: false }
     turns.set(sessionId, inbox)
     void this.runBotChannelTurns(bot, sessionId, inbox, owner?.finished).catch(() =>
       console.warn('[bots] Could not finish channel turns.'),
@@ -1629,9 +1630,25 @@ export class AgentRuntimeFacade {
     try {
       if (previous) await previous.catch(() => {})
       while (inbox.pending.length && !inbox.cancelled && !this.roomsClosing) {
-        const { source, message } = inbox.pending.shift()
         const current = this.bots.get(bot.id)
         if (!current?.enabled || this.sessionTrash?.has(sessionId)) return
+        const { source, message, schedule } = inbox.pending.shift()
+        if (schedule) {
+          try {
+            const result = await this.botHistory.context.run(schedule.ref, () =>
+              this.promptFromChannel({
+                sessionId,
+                message,
+                unattended: true,
+                useHistoryFallback: false,
+              }),
+            )
+            schedule.resolve(inbox.cancelled ? { error: 'Cancelled' } : result)
+          } catch {
+            schedule.resolve({ error: 'Scheduled bot turn failed.' })
+          }
+          continue
+        }
         if (this.channels?.canRunBotRequest?.(current, source) === false) continue
         this.botChatOrigins.set(sessionId, source)
         const trust = botSourceTrust(source)
@@ -1658,6 +1675,7 @@ export class AgentRuntimeFacade {
           await this.notifyBotChat(source, botReplyText(bot.name, result))
       }
     } finally {
+      for (const item of inbox.pending) item.schedule?.resolve({ error: 'Cancelled' })
       this.botChannelTurns.delete(sessionId)
     }
   }
@@ -1811,7 +1829,10 @@ export class AgentRuntimeFacade {
     await this.forwardBotReplies(bot, value, trigger).catch(() =>
       console.warn('[bots] Could not pass the reply to the other bot.'),
     )
-    for (const id of trigger.completedAgents) this.botProactiveAgents?.delete(id)
+    for (const id of trigger.completedAgents) {
+      this.botProactiveAgents?.delete(id)
+      this.botCheckRuns?.delete(id)
+    }
     return trigger
   }
 
@@ -2030,7 +2051,11 @@ export class AgentRuntimeFacade {
       },
       // 默认发到用户自己和机器人的私聊；to=group 时发到 Bot 规则里的群。开头带上 Bot 的名字，看的人知道是谁说的。
       notify: async ({ text, platform, to, group }) => {
-        const { value, bot } = context()
+        const { value, bot, trigger } = context()
+        const run =
+          this.botHistory?.context.getStore() ||
+          trigger.completedAgents.map((id) => this.botCheckRuns?.get(id)).find(Boolean)
+        const ref = run?.botId === bot.id ? run : null
         const message = String(text ?? '').trim()
         if (!message || message.length > 2_000)
           throw new Error('The notification needs text, at most 2000 characters.')
@@ -2053,11 +2078,18 @@ export class AgentRuntimeFacade {
             platform,
             origin: this.botChatOrigins?.get(sessionId),
           })
-          await this.channels.notifyGroup(
-            target.platform,
-            target.peerId,
-            botNotifyText(bot.name, message),
-          )
+          const delivery = {
+            platform: target.platform,
+            group: target.peerId,
+            text: botNotifyText(bot.name, message),
+          }
+          try {
+            await this.channels.notifyGroup(target.platform, target.peerId, delivery.text)
+          } catch (error) {
+            if (ref) await this.botHistory.delivery(ref, delivery, false)
+            throw error
+          }
+          if (ref) await this.botHistory.delivery(ref, delivery, true)
           this.botNotifyTimes.set(bot.id, [...recent, now])
           return {
             type: 'notify',
@@ -2066,10 +2098,28 @@ export class AgentRuntimeFacade {
             text: `Posted to the ${target.platform} group ${target.title ? `"${target.title}" ` : ''}(${target.peerId}).`,
           }
         }
+        const recipients = new Map()
         const results =
           (await this.channels?.notifyOwner(botNotifyText(bot.name, message), {
             platforms: platform ? [String(platform)] : undefined,
+            ...(ref && { onTarget: (key, peerId) => recipients.set(key, peerId) }),
           })) || []
+        if (ref) {
+          const attempts = results.length
+            ? results
+            : [{ platform: platform || 'owner', status: 'failed' }]
+          for (const item of attempts) {
+            await this.botHistory.delivery(
+              ref,
+              {
+                platform: item.platform,
+                peerId: recipients.get(item.platform),
+                text: botNotifyText(bot.name, message),
+              },
+              item.status === 'sent',
+            )
+          }
+        }
         const sent = results.filter((result) => result.status === 'sent')
         if (sent.length) this.botNotifyTimes.set(bot.id, [...recent, now])
         const reasons = results
@@ -2172,6 +2222,16 @@ export class AgentRuntimeFacade {
   // C6 主动（默认关）：每分钟看一眼开了主动的 Bot，空闲且到点时做只读巡看或写每日简报。
   // 计时器由运行时持有（startBotProactiveTimer / dispose 清掉）；实验功能关着时什么都不做。
   async botProactiveTick(now = Date.now()) {
+    if (this.proactiveTickRunning) return []
+    this.proactiveTickRunning = true
+    try {
+      return await this.runProactiveTick(now)
+    } finally {
+      this.proactiveTickRunning = false
+    }
+  }
+
+  async runProactiveTick(now) {
     if (!this.bots || !this.capabilities.features.bots || !this.isBetaFeatureEnabled('bots'))
       return []
     const started = []
@@ -2187,18 +2247,25 @@ export class AgentRuntimeFacade {
       const state = await this.botProactive.read(bot.id).catch(() => null)
       if (!state) continue
       const due = botProactiveDue(bot, state, now)
+      if (!due.brief && !due.check) continue
+      let ref
       try {
         if (due.brief) {
           await this.botProactive.write(bot.id, { lastBriefDay: due.day })
           if (!this.bots.get(bot.id)?.proactive?.brief) continue
-          await this.sendBotBrief(bot, now)
+          ref = await this.botHistory?.start(bot.id, 'brief', now)
+          await this.sendBotBrief(bot, now, ref)
           started.push({ bot: bot.id, kind: 'brief' })
         } else if (due.check) {
           await this.botProactive.write(bot.id, { lastCheckAt: new Date(now).toISOString() })
+          ref = await this.botHistory?.start(bot.id, 'check', now)
           const agent = await this.runBotProactiveCheck(bot)
+          if (ref && agent) (this.botCheckRuns ??= new Map()).set(agent.id, ref)
+          else if (ref) await this.botHistory.finish(ref, 'skipped')
           if (agent) started.push({ bot: bot.id, kind: 'check', agent: agent.id })
         }
       } catch {
+        if (ref) await this.botHistory.finish(ref, 'failed')
         console.warn('[bots] Could not start the proactive check.')
       }
     }
@@ -2242,7 +2309,7 @@ export class AgentRuntimeFacade {
   }
 
   // 每日简报：一条隐藏消息说进对话（过去一天做了什么、今天排了什么），对话写出简报；这一轮不开活。
-  async sendBotBrief(bot, now = Date.now()) {
+  async sendBotBrief(bot, now = Date.now(), ref) {
     const sessionId = bot.threadSessionId
     const jobs = (this.multiAgents.list(sessionId) || []).filter(
       (agent) => now - Date.parse(agent.startedAt || '') < 24 * 60 * 60 * 1000,
@@ -2250,11 +2317,26 @@ export class AgentRuntimeFacade {
     const schedules = (this.schedules?.getState?.().tasks || [])
       .filter((task) => task.targetType === 'bot' && task.botId === bot.id && task.enabled)
       .map((task) => `${task.time || ''} ${task.botMessage || task.name || ''}`.trim())
-    void this.promptFromChannel({
-      sessionId,
-      message: botBriefPrompt({ bot, jobs, schedules }),
-      unattended: true,
-    }).catch(() => console.warn('[bots] Could not write the daily brief.'))
+    const send = () =>
+      this.promptFromChannel({
+        sessionId,
+        message: botBriefPrompt({ bot, jobs, schedules }),
+        unattended: true,
+        useHistoryFallback: false,
+      })
+    const execution = ref ? this.botHistory.context.run(ref, send) : send()
+    void execution
+      .then(
+        (result) => {
+          if (ref)
+            return this.botHistory.finish(
+              ref,
+              result?.error || !(result?.finalText || result?.text) ? 'failed' : 'completed',
+            )
+        },
+        () => ref && this.botHistory.finish(ref, 'failed'),
+      )
+      .catch(() => console.warn('[bots] Could not record the daily brief.'))
   }
 
   startBotProactiveTimer() {
@@ -2376,6 +2458,11 @@ export class AgentRuntimeFacade {
   // 子 agent 做完：复盘这件活（独立请求，失败不影响汇报）——会反复做的写成技能，学到新东西的更新技能。
   // 同一个 Bot 的复盘按顺序跑，两件同类活同时做完时第二次复盘看得到第一次写的技能。
   botAgentFinished(agent) {
+    const ref = this.botCheckRuns?.get(agent?.id)
+    if (ref)
+      return this.botHistory
+        .finish(ref, agent.status === 'completed' ? 'completed' : 'failed')
+        .catch(() => console.warn('[bots] Could not record check.'))
     // 巡看不是谁交代的活，不复盘成技能。
     if (agent?.status !== 'completed' || !this.botSkills) return null
     if (this.botProactiveAgents?.has(agent.id)) return null
@@ -2431,7 +2518,139 @@ export class AgentRuntimeFacade {
     return skill ? this.botSkills.write(bot.id, skill) : null
   }
 
-  // 设置页“它学会的”：看、删。技能只由复盘写入，这里不手写。
+  // 定时对话等待这一轮完成才能记成功。群聊席位只能确认消息已交给群。
+  async executeBotSchedule(task, run) {
+    const bot = this.requireBot(task.botId)
+    const history = this.botHistory
+    const ref = await history.start(bot.id, task.id, Date.parse(run.startedAt), run.id)
+    try {
+      if (!bot.enabled) throw pisperError('unavailable', 'bot', 'paused')
+      if (
+        task.roomId &&
+        this.roomsEnabled?.() &&
+        this.rooms.get(task.roomId)?.members.includes(bot.id)
+      ) {
+        const sent = await this.messageBot(bot.id, {
+          text: task.botMessage,
+          source: { kind: 'schedule', scheduleTaskId: task.id, roomId: task.roomId },
+          waitForStart: true,
+        })
+        await history.finish(ref, 'submitted', 'room')
+        return { sessionId: sent.sessionId, text: 'Submitted to ' + bot.name + '.' }
+      }
+      const sessionId = await this.ensureBotSession(bot.id)
+      const message = normalizeBotMessage(task.botMessage)
+      const result = await new Promise((resolve) => {
+        const receipt = this.queueBotChannelTurn(
+          bot,
+          sessionId,
+          { kind: 'schedule', scheduleTaskId: task.id },
+          message,
+          { ref, resolve },
+        )
+        if (receipt.status === 'busy') resolve({ error: 'Bot queue is busy.' })
+      })
+      if (result.error) throw pisperError('failed', 'bot', result.error)
+      await history.finish(ref, 'completed')
+      return { sessionId, text: result.finalText || result.text || 'Completed.' }
+    } catch (error) {
+      await history.finish(ref, 'failed')
+      throw error
+    }
+  }
+
+  async notifyBotSchedule(task, run, event, data) {
+    const ref = { botId: task.botId, id: run.id }
+    const failed = []
+    for (const platform of task.notifications) {
+      const scope = this.channels.latestScope(platform)
+      const peerId = scope?.peerId
+      const rendered = this.channels.renderNotification(event, platform, data)
+      const target = {
+        platform,
+        peerId,
+        group: scope?.chatType === 'group' ? peerId : undefined,
+        event,
+        title: rendered.title,
+        text: rendered.content,
+      }
+      const sent = await this.sendScheduleNotification(target).catch(() => false)
+      await this.botHistory.delivery(ref, target, sent)
+      if (!sent) failed.push(platform)
+    }
+    if (failed.length) throw pisperError('failed', 'channel', failed.join(', '))
+  }
+
+  async sendScheduleNotification({ platform, peerId, event, title, text }) {
+    if (
+      platform !== 'browser' &&
+      (!peerId || this.channels.latestScope(platform)?.peerId !== peerId)
+    )
+      return false
+    const results = await this.notificationSettings.notify(
+      event,
+      {},
+      {
+        platforms: [platform],
+        title,
+        content: text,
+        reportBrowser: true,
+      },
+    )
+    return results.some((item) => item.platform === platform && item.status === 'fulfilled')
+  }
+
+  async retryBotDelivery(botId, runId, deliveryId) {
+    const bot = this.requireBot(botId)
+    if (!bot.enabled) throw pisperError('unavailable', 'bot', 'paused')
+    const runs = await this.botRunHistory(botId)
+    if (!runs.runs.some((item) => item.id === runId)) throw pisperError('not_found', 'bot')
+    const report = await this.botHistory.retry(botId, runId, deliveryId, async (target) => {
+      const { platform, group, text, peerId } = target
+      const current = this.requireBot(botId)
+      if (!current.enabled) throw pisperError('unavailable', 'bot', 'paused')
+      if (target.event) {
+        if (await this.sendScheduleNotification(target)) return
+      } else if (group) {
+        const allowed = this.botGroupTarget(current, { group, platform })
+        if (allowed.peerId !== group) throw pisperError('forbidden', 'channel')
+        await this.channels.notifyGroup(platform, group, text)
+        return
+      } else if (!peerId || this.channels.ownerChat(platform)?.peerId === peerId) {
+        const platforms =
+          platform === 'owner'
+            ? Object.keys(CHANNEL_NAMES).filter((key) => this.channels.ownerChat(key))
+            : [platform]
+        if (platforms.length !== 1)
+          throw pisperError('unavailable', 'channel', 'no unique owner chat')
+        const results = await this.channels.notifyOwner(text, { platforms })
+        if (results.some((item) => item.status === 'sent')) return
+      }
+      throw pisperError('unavailable', 'channel', 'delivery failed or destination changed')
+    })
+    if (report?.event) await this.schedules.reconcileBotNotification(botId, runId, report.failed)
+  }
+
+  async botRunHistory(botId) {
+    const bot = this.requireBot(botId)
+    const state = await this.botProactive.read(botId)
+    return this.botHistory.timeline(bot, state, this.schedules.getState())
+  }
+
+  botVersions(botId) {
+    return this.botHistory.versions(this.requireBot(botId).id)
+  }
+
+  async restoreBotVersion(botId, id) {
+    this.requireBot(botId)
+    const { kind, name, before } = await this.botHistory.version(botId, id)
+    if (kind === 'skill') {
+      if (before) await this.botSkills.write(botId, { ...before, name })
+      else await this.deleteBotSkill(botId, name)
+    } else await this.updateBot(botId, { [kind]: before })
+    return this.getBot(botId)
+  }
+
   listBotSkills(botId) {
     return this.botSkills.list(this.requireBot(botId).id)
   }
@@ -2451,6 +2670,7 @@ export class AgentRuntimeFacade {
     // 它自己的记忆一并删掉（会话留着，变成普通会话）。
     if (removed) await this.botMemory?.removeBot(id)
     if (removed) this.botLinks?.removeBot(id)
+    if (removed) await this.botHistory?.remove(id)
     // 从所有群里移出；它在群里说过的话留着。
     if (removed) await this.removeBotFromRooms?.(id)
     return removed
@@ -2495,6 +2715,8 @@ export class AgentRuntimeFacade {
           : this.botActivity(bot)
       },
       message: (botId, input) => this.messageBot(botId, input),
+      execute: (task, run) => this.executeBotSchedule(task, run),
+      notify: (task, run, event, data) => this.notifyBotSchedule(task, run, event, data),
       act: (botId, action, source) => this.botChannelAction(botId, action, source),
     }
   }

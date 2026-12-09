@@ -89,7 +89,7 @@ export class NotificationSettingsService {
     return { events: index >= 0 ? events.slice(index + 1) : events.slice(-20), latestId }
   }
 
-  async notify(event, data, { platforms, title, content } = {}) {
+  async notify(event, data, { platforms, title, content, reportBrowser = false } = {}) {
     const selected = new Set(platforms || ['feishu', 'weixin', 'qq', 'telegram', 'browser'])
     const template = this.channels.getState().templates.find((item) => item.id === event)
     if (!template?.enabled) return []
@@ -101,11 +101,12 @@ export class NotificationSettingsService {
     })
     if (selected.has('browser') && template.channels?.browser?.enabled !== false) {
       const rendered = this.channels.renderNotification(event, 'browser', data)
-      await this.publishBrowser(
+      const published = await this.publishBrowser(
         titleOverride || rendered.title,
         contentOverride ?? rendered.content,
         event,
       )
+      if (reportBrowser && published) results.push({ platform: 'browser', status: 'fulfilled' })
     }
     const failures = results.filter((result) => result.status === 'rejected')
     if (failures.length) {

@@ -1,5 +1,6 @@
 // BotService：Bot 注册表的唯一权威（B1）。负责持久化、名字与默认聊天的全局唯一、目录解析，
 // 以及删除前的占用检查。任务（BotTask）与触发在后续阶段接入，这里只通过 isBusy 回调询问。
+import { botChanges } from './bot-history.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { pathWithinRoots } from './environment-service.mjs'
 import { readJson, writeJsonAtomic } from '../../storage/json-file.mjs'
@@ -33,6 +34,7 @@ export function botChannelKey(source) {
 export class BotService {
   constructor({
     path,
+    history,
     validateDirectory,
     // 执行节点（B6）：按 id 取已配对的节点；没有时只认本机。
     getEnvironment = () => null,
@@ -40,6 +42,8 @@ export class BotService {
     now = () => Date.now(),
   }) {
     this.path = path
+    this.history = history
+    this.mutations = Promise.resolve()
     this.getEnvironment = getEnvironment
     this.validateDirectory = validateDirectory
     this.isBusy = isBusy
@@ -189,7 +193,16 @@ export class BotService {
     return clone(created)
   }
 
-  async update(id, input) {
+  mutate(action) {
+    this.mutations = this.mutations.catch(() => {}).then(action)
+    return this.mutations
+  }
+
+  update(id, input) {
+    return this.mutate(() => this.#update(id, input))
+  }
+
+  async #update(id, input) {
     const index = this.bots.findIndex((item) => item.id === id)
     if (index < 0) return null
     const current = this.bots[index]
@@ -208,9 +221,18 @@ export class BotService {
       createdAt: current.createdAt,
       updatedAt: new Date(this.now()).toISOString(),
     }
-    this.bots[index] = updated
-    await this.save()
-    return clone(updated)
+    const commit = async () => {
+      updated.threadSessionId = current.threadSessionId
+      this.bots[index] = updated
+      try {
+        await this.save()
+      } catch (error) {
+        this.bots[index] = current
+        throw error
+      }
+      return clone(updated)
+    }
+    return this.history ? this.history.change(id, botChanges(current, updated), commit) : commit()
   }
 
   // 记下 Bot 的长期会话：它的所有任务都在这个会话里跑，对话页据此打开完整记录。
@@ -221,7 +243,11 @@ export class BotService {
     await this.save()
   }
 
-  async remove(id) {
+  remove(id) {
+    return this.mutate(() => this.#remove(id))
+  }
+
+  async #remove(id) {
     const index = this.bots.findIndex((item) => item.id === id)
     if (index < 0) return false
     if (await this.isBusy(id))

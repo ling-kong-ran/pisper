@@ -498,10 +498,11 @@ export class ScheduleService {
 
   // 到点对 Bot 说一句话：话进它的长期会话，用它自己的设定（电脑、权限上限、工具）去做；
   // 它正在说话时排在这一轮之后。不走渠道白名单（计划由本机用户配置），也不用定时任务的完全访问默认值。
-  async executeBot(task) {
+  async executeBot(task, run) {
     if (!this.bots?.enabled()) throw pisperError('unavailable', 'bot', 'Bots are turned off')
     const bot = this.bots.get(task.botId)
     if (!bot) throw pisperError('not_found', 'bot')
+    if (this.bots.execute) return this.bots.execute(task, run)
     const sent = await this.bots.message(task.botId, {
       text: task.botMessage,
       source: {
@@ -519,6 +520,19 @@ export class ScheduleService {
           : `Sent to ${bot.name}.`,
       sessionId: sent.sessionId,
     }
+  }
+
+  // 补发只订正原运行的投递状态。较早记录不能覆盖新一轮的结果。
+  async reconcileBotNotification(botId, runId, failed) {
+    const run = this.state.runs.find((item) => item.id === runId)
+    if (!run) return
+    const task = this.state.tasks.find(
+      (item) => item.id === run.taskId && item.targetType === 'bot' && item.botId === botId,
+    )
+    if (!task) return
+    run.notificationError = failed.join(', ')
+    if (task.lastRunAt === run.startedAt) task.lastNotificationError = run.notificationError
+    await this.save()
   }
 
   async deleteForBot(botId) {
@@ -539,7 +553,7 @@ export class ScheduleService {
         task.targetType === 'workflow'
           ? await this.executeWorkflow(task, run)
           : task.targetType === 'bot'
-            ? await this.executeBot(task)
+            ? await this.executeBot(task, run)
             : await this.agent.prompt({
                 message: task.prompt,
                 cwd: task.cwd,
@@ -596,7 +610,9 @@ export class ScheduleService {
           (event === 'schedule.completed' && task.notifyOn === 'always'))
       ) {
         try {
-          await this.notifications.notify(event, data, { platforms: task.notifications })
+          if (task.targetType === 'bot' && this.bots?.notify)
+            await this.bots.notify(task, run, event, data)
+          else await this.notifications.notify(event, data, { platforms: task.notifications })
           run.notificationError = ''
           task.lastNotificationError = ''
         } catch (error) {

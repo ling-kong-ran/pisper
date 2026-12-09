@@ -227,6 +227,7 @@ import { RoomService } from '../services/rooms/room-service.mjs'
 import { botSystemPrompt } from '../services/bots/bot-model.mjs'
 import { botConversationPrompt } from '../services/bots/bot-conversation.mjs'
 import { BotMemoryService } from '../services/bots/bot-memory-service.mjs'
+import { BotHistory } from '../services/bots/bot-history.mjs'
 import { BotSkillService } from '../services/bots/bot-skill-service.mjs'
 import { BotLinkService } from '../services/bots/bot-links.mjs'
 import { BotProactiveStore } from '../services/bots/bot-proactive.mjs'
@@ -766,7 +767,9 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     })
     // Bot 注册表（B1）。Bot 就是一个长期会话加上它的设定（指令、工具范围、电脑与目录、权限、渠道）：
     // 运行时按会话找到 Bot 并套用设定（botForSession），渠道与定时任务把话发进这个会话（messageBot）。
+    this.botHistory = new BotHistory({ dataDir })
     this.bots = new BotService({
+      history: this.botHistory,
       path: join(dataDir, 'pisper-bots.json'),
       validateDirectory: (input) => resolveDirectory(input, this.cwd),
       getEnvironment: (id) => this.environments.get(id),
@@ -799,7 +802,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       getBotName: (id) => this.bots?.get(id)?.name || '',
     })
     // 每个 Bot 自己写的技能（做完复盘写入，它派出的子 agent 自动带上）。
-    this.botSkills = new BotSkillService({ dataDir })
+    this.botSkills = new BotSkillService({ dataDir, history: this.botHistory })
     // Bot 之间的来往（只在内存里）：哪条链在等谁回话、跳数与频率限制。
     this.botLinks = new BotLinkService()
     // Bot 对话转到后台的命令：跑完把结果交回对话（和子 agent 做完一样）。

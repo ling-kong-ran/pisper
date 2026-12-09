@@ -40,6 +40,35 @@ export function botRoute(handler) {
 export const botRoutes = [
   {
     method: 'GET',
+    path: '/api/bots/:botId/runs',
+    handler: botRoute(async ({ runtime, params, json }) =>
+      json(200, await runtime.botRunHistory(params.botId)),
+    ),
+  },
+  {
+    method: 'POST',
+    path: '/api/bots/:botId/runs/:runId/deliveries/:deliveryId/retry',
+    handler: botRoute(async ({ runtime, params, json }) => {
+      await runtime.retryBotDelivery(params.botId, params.runId, params.deliveryId)
+      json(200, { sent: true })
+    }),
+  },
+  {
+    method: 'GET',
+    path: '/api/bots/:botId/versions',
+    handler: botRoute(async ({ runtime, params, json }) =>
+      json(200, { versions: await runtime.botVersions(params.botId) }),
+    ),
+  },
+  {
+    method: 'POST',
+    path: '/api/bots/:botId/versions/:versionId/restore',
+    handler: botRoute(async ({ runtime, params, json }) =>
+      json(200, { bot: await runtime.restoreBotVersion(params.botId, params.versionId) }),
+    ),
+  },
+  {
+    method: 'GET',
     path: '/api/bots',
     handler: botRoute(({ runtime, json }) => {
       json(200, { bots: runtime.listBots() })

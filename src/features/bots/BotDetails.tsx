@@ -17,6 +17,7 @@ import { BotComputerTab } from './BotComputerTab'
 import { BotModelSection } from './BotModelSection'
 import { BotMemorySection } from './BotMemorySection'
 import { BotSkillsSection } from './BotSkillsSection'
+import { BotRunProvider, RefreshRuns, VersionList } from './BotHistory'
 import { BotProactiveSection } from './BotProactiveSection'
 import { BotCommandsSection } from './BotCommandsSection'
 import { ChannelEditor, ScheduleEditor } from './BotTriggers'
@@ -233,6 +234,7 @@ export function BotDetails({
   const { t } = useI18n()
   const upsert = useBotsStore((state) => state.upsert)
   const [instructions, setInstructions] = useState(bot.instructions)
+  const [skillRevision, setSkillRevision] = useState(0)
   const [saving, setSaving] = useState(false)
   const [open, setOpen] = useState<ReadonlySet<string>>(
     () => new Set(openSection ? [openSection] : []),
@@ -437,21 +439,22 @@ export function BotDetails({
         </ManagedRow>
       </SettingsSection>
 
-      <SettingsSection title={t('bots:settings.groupOwn')}>
-        <BotProactiveSection
-          bot={bot}
-          saving={saving}
-          onSave={(proactive) => void save({ proactive })}
-        />
-        <ManagedRow
-          {...row('schedules')}
-          title={t('bots:settings.schedules')}
-          summary={schedulesSummary}
-        >
-          <ScheduleEditor bot={bot} onError={onError} onCount={setCount.schedules} />
-        </ManagedRow>
-      </SettingsSection>
-
+      <BotRunProvider key={bot.id} bot={bot}>
+        <SettingsSection title={t('bots:settings.groupOwn')} action={<RefreshRuns />}>
+          <BotProactiveSection
+            bot={bot}
+            saving={saving}
+            onSave={(proactive) => void save({ proactive })}
+          />
+          <ManagedRow
+            {...row('schedules')}
+            title={t('bots:settings.schedules')}
+            summary={schedulesSummary}
+          >
+            <ScheduleEditor bot={bot} onError={onError} onCount={setCount.schedules} />
+          </ManagedRow>
+        </SettingsSection>
+      </BotRunProvider>
       <SettingsSection title={t('bots:settings.groupMemory')}>
         <ManagedRow {...row('memory')} title={t('bots:memory.title')} summary={memorySummary}>
           <BotMemorySection bot={bot} onError={onError} onCount={setCount.memory} />
@@ -469,7 +472,33 @@ export function BotDetails({
           }
         />
         <ManagedRow {...row('skills')} title={t('bots:skills.title')} summary={skillsSummary}>
-          <BotSkillsSection bot={bot} onError={onError} onCount={setCount.skills} />
+          <BotSkillsSection
+            key={skillRevision}
+            bot={bot}
+            onError={onError}
+            onCount={setCount.skills}
+          />
+        </ManagedRow>
+        <ManagedRow
+          {...row('versions')}
+          title={t('bots:history.versions')}
+          summary={t('bots:history.hint')}
+        >
+          <VersionList
+            key={bot.id}
+            bot={bot}
+            revision={counts.skills ?? 0}
+            disabled={saving || instructions !== bot.instructions}
+            onRestore={(updated, kind) => {
+              upsert(updated)
+              if (kind === 'skill') {
+                setSkillRevision((value) => value + 1)
+                void fetchBotSkills(updated.id)
+                  .then((items) => setCount.skills(items.length))
+                  .catch(() => onError(t('bots:history.loadError')))
+              }
+            }}
+          />
         </ManagedRow>
       </SettingsSection>
     </div>

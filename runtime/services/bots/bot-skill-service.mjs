@@ -72,7 +72,8 @@ function parseSkillFile(content, fallbackName) {
 }
 
 export class BotSkillService {
-  constructor({ dataDir }) {
+  constructor({ dataDir, history }) {
+    this.history = history
     this.dataDir = dataDir
     // 同一个 Bot 的写入按顺序排队（复盘与设置页删除可能同时发生）。
     this.chains = new Map()
@@ -139,24 +140,39 @@ export class BotSkillService {
       if (!existed && (await this.list(botId)).length >= MAX_BOT_SKILLS)
         throw pisperError('limit', 'skill', `max ${MAX_BOT_SKILLS} per bot`)
       await mkdir(join(this.dir(botId), skill.name), { recursive: true })
-      const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
-      await writeFile(temporary, skillFile(skill), 'utf8')
-      try {
-        await rename(temporary, file)
-      } catch (error) {
-        await unlink(temporary).catch(() => {})
-        throw error
+      const commit = async () => {
+        const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
+        await writeFile(temporary, skillFile(skill), 'utf8')
+        try {
+          await rename(temporary, file)
+        } catch (error) {
+          await unlink(temporary).catch(() => {})
+          throw error
+        }
+        return { ...skill, created: !existed }
       }
-      return { ...skill, created: !existed }
+      return this.change(botId, skill.name, existed, skill, commit)
     })
+  }
+
+  async change(botId, name, existed, after, commit) {
+    if (!this.history) return commit()
+    const current = existed ? await this.get(botId, name) : null
+    const before = current
+      ? { name: current.name, description: current.description, body: current.body }
+      : null
+    if (JSON.stringify(before) === JSON.stringify(after)) return commit()
+    return this.history.change(botId, [{ kind: 'skill', name, before, after }], commit)
   }
 
   remove(botId, name) {
     return this.queue(botId, async () => {
       const file = this.skillPath(botId, name)
       if (!(await stat(file).catch(() => null))) return false
-      await rm(join(this.dir(botId), validBotSkillName(name)), { recursive: true, force: true })
-      return true
+      return this.change(botId, validBotSkillName(name), true, null, async () => {
+        await rm(join(this.dir(botId), validBotSkillName(name)), { recursive: true, force: true })
+        return true
+      })
     })
   }
 }

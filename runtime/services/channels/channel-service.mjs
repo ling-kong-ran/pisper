@@ -1129,7 +1129,7 @@ export class ChannelService {
   }
 
   // Bot 的 bot_notify：发到创建者本人的私聊。只发已连接的平台，逐个报告结果，一个失败不影响别的。
-  async notifyOwner(text, { platforms } = {}) {
+  async notifyOwner(text, { platforms, onTarget } = {}) {
     const results = []
     for (const platform of PLATFORMS) {
       if (platforms && !platforms.includes(platform)) continue
@@ -1139,6 +1139,7 @@ export class ChannelService {
         results.push({ platform, status: 'no_chat' })
         continue
       }
+      onTarget?.(platform, chat.peerId)
       try {
         await this.gateways[platform].sendToPeer(
           chat.peerId,

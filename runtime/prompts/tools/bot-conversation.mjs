@@ -28,7 +28,7 @@ export const BOT_ASK = Object.freeze({
 
 export const BOT_SETTINGS = Object.freeze({
   description:
-    'Read this bot’s current configuration with action=get. With action=update, change only the supplied built-in proactive inspection or daily brief settings. To turn off periodic inspections set checksEnabled=false; daily briefs and explicitly scheduled reminders are independent. Times use the runtime’s local clock. Returns the saved settings.',
+    'Read this bot’s current configuration with action=get. With action=update, change only the supplied built-in proactive inspection or daily brief settings. Omit every field the user wants to keep unchanged, even if they explicitly mention keeping it. To turn off inspections and keep the daily brief send only action=update and checksEnabled=false; daily briefs and explicitly scheduled reminders are independent. Times use the runtime’s local clock. Returns the saved settings.',
   snippet: 'Read your own settings or change your built-in periodic checks and daily brief.',
 })
 
@@ -40,8 +40,9 @@ export const BOT_SCHEDULE = Object.freeze({
     inMinutes: 'Once, this many minutes from now.',
     date: 'Once, on this date (YYYY-MM-DD).',
     time: 'HH:MM, local time.',
-    repeat: 'Repeat daily or weekly at time instead of once.',
-    weekday: '0 = Sunday.',
+    repeat: 'Create only. Never send repeat when changing an existing reminder.',
+    weekday:
+      '0 = Sunday, 1 = Monday, …, 5 = Friday, 6 = Saturday. For weekly updates use action, id, weekday and/or time only.',
     id: 'Existing schedule id for pause, resume, update or remove.',
     pauseDays:
       'Pause a recurring task for this number of days, then resume its normal schedule. Omit to pause indefinitely.',

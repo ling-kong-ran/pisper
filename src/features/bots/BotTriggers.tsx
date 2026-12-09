@@ -29,6 +29,7 @@ import {
   type BotSchedule,
 } from './bots-api'
 import { platformLabel, scheduleLabel, splitIds, weekdayLabel } from './bot-labels'
+import { RunHistory } from './BotHistory'
 import { useBotsStore } from './bots-store'
 
 // 一条可以直接点选的规则：已接入渠道的私聊，或跟 Pisper 说过话的群。没写名单 = 只有你能叫它。
@@ -670,6 +671,7 @@ export function ScheduleEditor({
                     </Button>
                   </div>
                 </div>
+                <RunHistory taskId={schedule.id} />
                 {editing && (
                   <ScheduleForm
                     bot={bot}

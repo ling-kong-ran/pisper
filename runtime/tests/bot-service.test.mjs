@@ -350,6 +350,44 @@ test('the bots API is gated by the capability and the Labs switch and returns er
   assert.deepEqual([unsupported.status, unsupported.body.capability], [409, 'bots'])
 })
 
+test('run history, per-destination retry and single-item restore pass through the Bots gate', async () => {
+  let enabled = false
+  const calls = []
+  const handler = createApiHandler({
+    capabilities: { features: { bots: true } },
+    isBetaFeatureEnabled: () => enabled,
+    botRunHistory: (id) => ({ runs: [{ id }] }),
+    botVersions: (id) => [{ id }],
+    restoreBotVersion: (id, version) => ({ id, version }),
+    retryBotDelivery: (...args) => calls.push(args),
+  })
+  const root = '/api/bots/bot_example'
+  for (const [method, path] of [
+    ['GET', 'runs'],
+    ['GET', 'versions'],
+    ['POST', 'versions/v1/restore'],
+    ['POST', 'runs/r1/deliveries/d1/retry'],
+  ]) {
+    assert.equal((await call(handler, method, root + '/' + path)).status, 409)
+  }
+  assert.deepEqual(calls, [])
+  enabled = true
+  assert.deepEqual((await call(handler, 'GET', root + '/runs')).body.runs, [{ id: 'bot_example' }])
+  assert.deepEqual((await call(handler, 'GET', root + '/versions')).body.versions, [
+    { id: 'bot_example' },
+  ])
+  assert.deepEqual((await call(handler, 'POST', root + '/versions/v1/restore')).body.bot, {
+    id: 'bot_example',
+    version: 'v1',
+  })
+  assert.deepEqual(
+    (await call(handler, 'POST', root + '/runs/r1/deliveries/d1/retry', { peerId: 'override' }))
+      .body,
+    { sent: true },
+  )
+  assert.deepEqual(calls, [['bot_example', 'r1', 'd1']])
+})
+
 test('bots are a desktop capability', async () => {
   const modules = { childProcess: true, workerThreads: true, sqlite: true, wasm: true }
   for (const [profile, expected] of [

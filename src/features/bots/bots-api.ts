@@ -599,3 +599,107 @@ export function deleteBotSkill(botId: string, name: string) {
     parse: () => undefined,
   })
 }
+
+export type BotDelivery = { id: string; platform: string; group: string; status: 'sent' | 'failed' }
+export type BotRun = {
+  id: string
+  taskId: string
+  startedAt: string
+  status: string
+  destination: string
+  deliveries: BotDelivery[]
+  legacyFailure: boolean
+}
+export type BotRunHistory = { next: { check: string; brief: string }; runs: BotRun[] }
+export type BotVersion = {
+  id: string
+  at: string
+  kind: string
+  name: string
+  before: string
+  after: string
+}
+
+function requiredText(value: unknown) {
+  if (typeof value !== 'string' || !value) throw invalidResponseError()
+  return value
+}
+
+function parseRows<T>(value: unknown, parse: (row: Record<string, unknown>) => T) {
+  if (!Array.isArray(value)) throw invalidResponseError()
+  return value.map((row) => parse(object(row)))
+}
+
+export function parseBotRunHistory(value: unknown): BotRunHistory {
+  const data = object(value)
+  const next = object(data.next)
+  return {
+    next: { check: text(next.check), brief: text(next.brief) },
+    runs: parseRows<BotRun>(data.runs, (row) => ({
+      id: requiredText(row.id),
+      taskId: requiredText(row.taskId),
+      startedAt: requiredText(row.startedAt),
+      status: requiredText(row.status),
+      destination: requiredText(row.destination),
+      legacyFailure: row.legacyFailure === true,
+      deliveries: parseRows<BotDelivery>(row.deliveries, (item) => {
+        if (item.status !== 'failed' && item.status !== 'sent') throw invalidResponseError()
+        return {
+          id: requiredText(item.id),
+          platform: requiredText(item.platform),
+          group: text(item.group),
+          status: item.status,
+        }
+      }),
+    })),
+  }
+}
+
+export function fetchBotRuns(botId: string, signal: AbortSignal) {
+  return requestJson('/api/bots/' + encodeURIComponent(botId) + '/runs', {
+    signal,
+    parse: parseBotRunHistory,
+  })
+}
+
+export function retryBotDelivery(botId: string, runId: string, deliveryId: string) {
+  return requestJson(
+    '/api/bots/' +
+      encodeURIComponent(botId) +
+      '/runs/' +
+      encodeURIComponent(runId) +
+      '/deliveries/' +
+      encodeURIComponent(deliveryId) +
+      '/retry',
+    {
+      method: 'POST',
+      parse: (value) => {
+        if (object(value).sent !== true) throw invalidResponseError()
+        return true
+      },
+    },
+  )
+}
+
+export function fetchBotVersions(botId: string, signal: AbortSignal) {
+  return requestJson('/api/bots/' + encodeURIComponent(botId) + '/versions', {
+    signal,
+    parse: one('versions', (items) =>
+      parseRows<BotVersion>(items, (row) => ({
+        id: requiredText(row.id),
+        at: requiredText(row.at),
+        kind: requiredText(row.kind),
+        name: text(row.name),
+        before: text(row.before),
+        after: text(row.after),
+      })),
+    ),
+  })
+}
+
+export function restoreBotVersion(botId: string, id: string) {
+  return requestJson(
+    '/api/bots/' + encodeURIComponent(botId) + '/versions/' + encodeURIComponent(id) + '/restore',
+    { method: 'POST', parse: one('bot', parseBot) },
+  )
+}
