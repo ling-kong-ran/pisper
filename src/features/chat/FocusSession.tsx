@@ -51,6 +51,7 @@ import { fitComposerInputHeight } from './composer-input-height'
 import { NewTaskDraftHeader, NewTaskGreeting } from './NewTaskDraftView'
 import { consumeNewTaskFocus, NEW_TASK_FOCUS_EVENT } from './events'
 import { ChatRequestNotice } from './ChatRequestNotice'
+import { OAuthExpiryBanner } from '@/features/config/public-components'
 import { ComposerModeChip } from './ComposerModeChip'
 import { ComposerPlusSheet } from './ComposerPlusSheet'
 import { nextComposerRunMode } from './composer-run-mode'
@@ -1021,6 +1022,11 @@ export const FocusSession = memo(function FocusSession({
       {selection.attachmentError && (
         <span className="text-[var(--danger)] text-[13px]">{selection.attachmentError}</span>
       )}
+      <OAuthExpiryBanner
+        activeProviderId={model.includes('/') ? model.slice(0, model.indexOf('/')) : ''}
+        requestError={currentError}
+        className="w-full"
+      />
       {currentError && (
         <ChatRequestNotice
           error={currentError}

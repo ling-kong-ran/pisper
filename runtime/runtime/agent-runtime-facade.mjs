@@ -3532,20 +3532,6 @@ export class AgentRuntimeFacade {
     return this.skills.dashboard({ cwd: await this.sessionWorkspaceCwd(sessionId), force: true })
   }
 
-  async getProviderDiscovery() {
-    return this.providerPreferences.getProviderDiscovery()
-  }
-
-  async importLocalProviders() {
-    return this.providerPreferences.importLocalProviders()
-  }
-
-  async importDiscoveredProvider(discoveryId) {
-    return this.providerPreferences.withConfigurationWrite(() =>
-      this.providerPreferences.importDiscoveredProvider(discoveryId),
-    )
-  }
-
   async getConfig() {
     return this.providerPreferences.getConfig()
   }
@@ -3690,6 +3676,30 @@ export class AgentRuntimeFacade {
     return this.providerPreferences.withConfigurationWrite(() =>
       this.providerPreferences.deleteProvider(id),
     )
+  }
+
+  async listOAuthProviders() {
+    return this.providerOAuth.listProviders()
+  }
+
+  async startProviderOAuth(providerId) {
+    return this.providerOAuth.startLogin(providerId)
+  }
+
+  getProviderOAuthSession(loginId) {
+    return this.providerOAuth.getLoginSession(loginId)
+  }
+
+  submitProviderOAuthPrompt(loginId, input = {}) {
+    return this.providerOAuth.submitPrompt(loginId, input)
+  }
+
+  cancelProviderOAuth(loginId) {
+    return this.providerOAuth.cancelLogin(loginId)
+  }
+
+  async logoutProviderOAuth(providerId) {
+    return this.providerOAuth.logout(providerId)
   }
 
   // 视觉模型状态：返回当前选中的模型和全部候选，供配置页切换视觉模型。

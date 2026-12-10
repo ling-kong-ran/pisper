@@ -144,19 +144,17 @@ export function ConnectionCardGrid({
                   disabled={!provider.configured || toggling === provider.id}
                   onChange={(enabled) => onToggle(provider, enabled)}
                 />
-                {provider.custom && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 hover:bg-danger-soft hover:text-danger pointer-coarse:size-11"
-                    title={t('config:configPage.deleteProvider')}
-                    aria-label={t('config:configPage.deleteProvider')}
-                    onClick={() => void onDelete(provider)}
-                  >
-                    <Trash2 size={13} />
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 hover:bg-danger-soft hover:text-danger pointer-coarse:size-11"
+                  title={t('config:configPage.deleteProvider')}
+                  aria-label={t('config:configPage.deleteProvider')}
+                  onClick={() => void onDelete(provider)}
+                >
+                  <Trash2 size={13} />
+                </Button>
               </div>
             </div>
           </div>

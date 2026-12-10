@@ -1,22 +1,13 @@
 // Provider 配置页数据 hook：加载配置 + 后台刷新模型目录，
 // 提供启停/删除/配置更新等操作。页面不再维护 Provider 编辑草稿——
 // 连接/模型走独立配置 API；工作台持有短期草稿，hook 管理已提交快照。
-// 同文件导出 useProviderDiscovery（本地 Provider 扫描/导入）。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { invalidateStartupQuery, queryClient, startupQueryOptions } from '@/lib/startup-queries'
 import { apiJson } from '@/lib/api'
 import { providerApi } from './provider-api'
 import type { Notify } from '@/app/route-context'
 import type { ConfirmDialogOptions } from '@/hooks/useAppDialog'
-import type {
-  ConfigData,
-  DiscoveredProvider,
-  DiscoveryData,
-  ProviderConfig,
-  ProviderModel,
-  ProviderImportResult,
-  Translate,
-} from './config-types'
+import type { ConfigData, ProviderConfig, ProviderModel, Translate } from './config-types'
 
 // 归一化异常为文案（配置页共用）。
 function errorMessage(caught: unknown) {
@@ -37,6 +28,7 @@ export function useProvidersConfig({ notify, requestConfirm, t }: UseProvidersCo
   const [settingDefault, setSettingDefault] = useState('')
   const [settingModel, setSettingModel] = useState('')
   const [deletingModel, setDeletingModel] = useState('')
+  const [loggingOut, setLoggingOut] = useState('')
   const configRevision = useRef(0)
   const mounted = useRef(false)
 
@@ -244,6 +236,28 @@ export function useProvidersConfig({ notify, requestConfirm, t }: UseProvidersCo
     [applyConfig, notify, requestConfirm, t],
   )
 
+  const logoutOAuth = useCallback(
+    async (provider: ProviderConfig) => {
+      const approved = await requestConfirm({
+        title: t('providers:oauth.logoutTitle'),
+        message: t('providers:oauth.logoutConfirmation', { name: provider.name }),
+        confirmLabel: t('providers:oauth.logout'),
+      })
+      if (!approved) return
+      setLoggingOut(provider.id)
+      setError('')
+      try {
+        applyConfig(await providerApi.logoutOAuth(provider.id))
+        notify(t('providers:oauth.loggedOut', { name: provider.name }))
+      } catch (caught) {
+        setError(errorMessage(caught))
+      } finally {
+        setLoggingOut('')
+      }
+    },
+    [applyConfig, notify, requestConfirm, t],
+  )
+
   return {
     config,
     loading,
@@ -252,6 +266,7 @@ export function useProvidersConfig({ notify, requestConfirm, t }: UseProvidersCo
     settingDefault,
     settingModel,
     deletingModel,
+    loggingOut,
     applyConfig,
     refreshConfig,
     setDefaultProvider,
@@ -261,107 +276,6 @@ export function useProvidersConfig({ notify, requestConfirm, t }: UseProvidersCo
     toggleProvider,
     deleteProvider,
     deleteModel,
-  }
-}
-
-type UseProviderDiscoveryOptions = {
-  requestConfirm: (options?: ConfirmDialogOptions) => Promise<boolean>
-  onImported: (result: ProviderImportResult) => void
-  onAutoImported: () => void | Promise<void>
-  t: Translate
-}
-
-// Provider 发现 hook：扫描本地可导入 Provider、导入并回调结果，
-// 处理扫描/导入中的错误与冲突确认。
-export function useProviderDiscovery({
-  requestConfirm,
-  onImported,
-  onAutoImported,
-  t,
-}: UseProviderDiscoveryOptions) {
-  const [discovery, setDiscovery] = useState<DiscoveryData>({ providers: [], errors: [] })
-  const [discovering, setDiscovering] = useState(true)
-  const [error, setError] = useState('')
-  const [operationError, setOperationError] = useState('')
-  const [importing, setImporting] = useState('')
-  const [autoImport, setAutoImport] = useState({ imported: 0, skipped: 0 })
-  const refreshRevision = useRef(0)
-  const onAutoImportedRef = useRef(onAutoImported)
-  onAutoImportedRef.current = onAutoImported
-
-  const refresh = useCallback(async () => {
-    const revision = ++refreshRevision.current
-    setDiscovering(true)
-    setError('')
-    try {
-      const result = await providerApi.importLocal()
-      if (revision !== refreshRevision.current) return
-      setDiscovery(result.discovery)
-      setAutoImport({ imported: result.imported.length, skipped: result.skipped.length })
-      if (result.imported.length) await onAutoImportedRef.current()
-    } catch (caught) {
-      if (revision === refreshRevision.current) setError(errorMessage(caught))
-    } finally {
-      if (revision === refreshRevision.current) setDiscovering(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void refresh()
-    return () => {
-      refreshRevision.current += 1
-    }
-  }, [refresh])
-
-  const importProvider = useCallback(
-    async (provider: DiscoveredProvider) => {
-      const source =
-        provider.source === 'codex-config'
-          ? 'Codex config.toml'
-          : provider.source === 'claude-config'
-            ? 'Claude settings.json'
-            : provider.source === 'codex-auth'
-              ? 'Codex login'
-              : 'Claude login'
-      const authentication = provider.kind === 'authentication'
-      const approved = await requestConfirm({
-        title: authentication
-          ? t('config:configPage.loadLoginState')
-          : t('config:configPage.loadProviderConfiguration'),
-        message: authentication
-          ? t('config:configPage.loadOfficialProviderLoginStateFromSource', { source })
-          : t('config:configPage.loadThisProviderConfigurationFromSource', { source }),
-        confirmLabel: authentication
-          ? t('config:configPage.loadLoginState')
-          : t('config:configPage.loadConfiguration'),
-      })
-      if (!approved) return
-      setImporting(provider.id)
-      setOperationError('')
-      try {
-        const result = await apiJson<ProviderImportResult>(
-          `/api/providers/${encodeURIComponent(provider.id)}/import`,
-          { method: 'POST', body: '{}' },
-        )
-        setDiscovery(result.discovery)
-        onImported(result)
-      } catch (caught) {
-        setOperationError(errorMessage(caught))
-      } finally {
-        setImporting('')
-      }
-    },
-    [onImported, requestConfirm, t],
-  )
-
-  return {
-    discovery,
-    autoImport,
-    discovering,
-    error,
-    operationError,
-    importing,
-    refresh,
-    importProvider,
+    logoutOAuth,
   }
 }

@@ -35,7 +35,6 @@ import { ChannelService } from '../services/channels/channel-service.mjs'
 import { NotificationSettingsService } from '../services/notification-settings-service.mjs'
 import { McpService } from '../services/mcp-service.mjs'
 import { migrateKimiCodeProvider } from '../services/provider-migrations.mjs'
-import { ProviderDiscoveryService } from '../services/provider-discovery.mjs'
 import { ProviderModelCatalogService } from '../services/provider-model-catalog-service.mjs'
 import { ProviderModelRefreshScheduler } from '../services/provider-model-refresh-scheduler.mjs'
 import { ProviderKeyringService } from '../services/provider-keyring-service.mjs'
@@ -198,6 +197,11 @@ import {
 } from './agent-event-bridge.mjs'
 import { SessionLifecycle } from './session-lifecycle.mjs'
 import { ProviderPreferences } from './provider-preferences.mjs'
+import {
+  ProviderOAuthService,
+  isOAuthExpiredError,
+  markOAuthExpired,
+} from '../services/provider-oauth-service.mjs'
 import {
   ATTACHMENT_MARKER,
   MAX_LIVE_ACTIVITY_ITEMS,
@@ -437,7 +441,6 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     cwd,
     dataDir,
     appVersion,
-    providerDiscovery,
     providerModelDiscovery,
     browserAutomationDriver,
     capabilities = desktopRuntimeCapabilities(),
@@ -455,7 +458,6 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     this.providerUserAgent = String(appVersion || '').trim()
       ? `Pisper/${String(appVersion).trim()}`
       : 'Pisper'
-    this.providerDiscovery = providerDiscovery || new ProviderDiscoveryService({ cwd })
     this.providerModelDiscovery = providerModelDiscovery || new ProviderModelDiscoveryService()
     this.sessionDir = join(dataDir, 'sessions')
     this.authPath = join(dataDir, 'auth.json')
@@ -1001,7 +1003,6 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       modelsPath: this.modelsPath,
       appConfigPath: this.appConfigPath,
       providerUserAgent: this.providerUserAgent,
-      providerDiscovery: this.providerDiscovery,
       providerModelDiscovery: this.providerModelDiscovery,
       providerModelCatalog: this.providerModelCatalog,
       providerKeyring: this.providerKeyring,
@@ -1021,10 +1022,39 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       invalidateSessionRuntimes: () => this.invalidateSessionRuntimes(),
       reloadModelRuntime: () => this.reloadModelRuntime(),
       getConfig: () => this.getConfig(),
-      getProviderDiscovery: () => this.getProviderDiscovery(),
       discoverProviderModels: (id, input) => this.discoverProviderModels(id, input),
       reconcileDefaultModel: () => this.reconcileDefaultModel(),
       providerState: this.providerState,
+    })
+    this.providerOAuth = new ProviderOAuthService({
+      getModelRuntime: () => this.modelRuntime,
+      authPath: this.authPath,
+      appConfigPath: this.appConfigPath,
+      onLoginSucceeded: async (providerId) =>
+        this.providerPreferences.withConfigurationWrite(async () => {
+          // 登录成功后若之前被手动停用，自动重新启用并同步默认模型。
+          const appConfig = await readJson(this.appConfigPath, { disabledProviders: [] })
+          const disabled = Array.isArray(appConfig.disabledProviders)
+            ? appConfig.disabledProviders
+            : []
+          if (disabled.includes(providerId)) {
+            await writeJsonAtomic(this.appConfigPath, {
+              ...appConfig,
+              disabledProviders: disabled.filter((item) => item !== providerId),
+            })
+          }
+          await this.reloadModelRuntime()
+          this.invalidateSessionRuntimes()
+          await this.reconcileDefaultModel()
+          return this.getConfig()
+        }),
+      onLogoutSucceeded: async () =>
+        this.providerPreferences.withConfigurationWrite(async () => {
+          await this.reloadModelRuntime()
+          this.invalidateSessionRuntimes()
+          await this.reconcileDefaultModel()
+          return this.getConfig()
+        }),
     })
   }
 
@@ -1475,6 +1505,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
   }
 
   async disposeSessions() {
+    this.providerOAuth?.dispose()
     return this.sessionLifecycle.disposeSessions()
   }
 
@@ -3630,6 +3661,14 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         }
       }
       live.error = error instanceof Error ? error.message : String(error)
+      const failedProviderId = session.model?.provider
+      if (
+        failedProviderId &&
+        isOAuthExpiredError(error) &&
+        this.modelRuntime?.isUsingOAuth?.(failedProviderId)
+      ) {
+        await markOAuthExpired(this.appConfigPath, failedProviderId, live.error).catch(() => {})
+      }
       const finishedAt = live.streaming ? finishLiveRun(live.error) : live.finishedAt
       live.contextUsage = this.compactionAwareContextUsage(session, live.compaction)
       if (this.goals.get(session.sessionId)?.status === 'active')

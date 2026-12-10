@@ -51,45 +51,6 @@ test('creating the first provider bootstraps the global default model', async (t
   assert.equal(second.defaultProvider, 'relay-test')
 })
 
-test('importing a discovered provider bootstraps the global default model when unset', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'pisper-default-import-'))
-  const providerDiscovery = {
-    async discover() {
-      return { providers: [], errors: [] }
-    },
-    async loadConfiguration() {
-      return {
-        kind: 'configuration',
-        providerId: 'kimi-coding',
-        source: 'claude-config',
-        fingerprint: 'fingerprint-bootstrap',
-        providerConfig: {
-          name: 'Kimi Code',
-          api: 'anthropic-messages',
-          baseUrl: 'https://api.kimi.com/coding/',
-        },
-        // selectedModel 为空时按 modelRank 兜底：kimi-coding 应选中 k3 而非注册顺序第一的 k2p7。
-        selectedModel: '',
-        credential: { type: 'api_key', key: 'imported-key' },
-      }
-    },
-  }
-  const runtime = new AgentRuntimeService({ cwd: directory, dataDir: directory, providerDiscovery })
-  t.after(async () => {
-    await runtime.dispose()
-    await rm(directory, { recursive: true, force: true })
-  })
-  await runtime.init()
-
-  const imported = await runtime.importDiscoveredProvider('any-discovery-id')
-  assert.equal(imported.providerId, 'kimi-coding')
-  const settings = await readSettings(directory)
-  assert.equal(settings.defaultProvider, 'kimi-coding')
-  assert.equal(settings.defaultModel, 'k3')
-  assert.equal(imported.config.defaultProvider, 'kimi-coding')
-  assert.equal(imported.config.defaultModel, 'k3')
-})
-
 test('anthropic-messages base URLs drop the trailing /v1 before persisting (no /v1/v1)', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'pisper-baseurl-normalize-'))
   const runtime = new AgentRuntimeService({ cwd: directory, dataDir: directory })

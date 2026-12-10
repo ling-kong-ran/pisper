@@ -1,6 +1,11 @@
 // Provider 编辑页只通过领域接口提交草稿，凭据不写入浏览器存储。
 import { apiJson } from '@/lib/api'
-import type { ConfigData, DiscoveryData, ProviderModel } from './config-types'
+import type {
+  ConfigData,
+  OAuthLoginSession,
+  OAuthSubscriptionProvider,
+  ProviderModel,
+} from './config-types'
 export type ModelOptionsDraft = {
   modelId: string
   name: string
@@ -11,12 +16,6 @@ export type ModelOptionsDraft = {
   // 省略表示沿用元数据推断的上下文窗口
   contextWindow?: number
   maxTokens: number
-}
-export type LocalProviderImportResult = {
-  config: ConfigData
-  discovery: DiscoveryData
-  imported: Array<{ id: string; providerId: string; source: string }>
-  skipped: Array<{ id: string; source: string; reason: string }>
 }
 export const providerApi = {
   // 备用模型按顺序保存为 "provider/modelId"；空数组表示不使用备用模型。
@@ -59,10 +58,35 @@ export const providerApi = {
       body: JSON.stringify(draft),
     })
   },
-  importLocal() {
-    return apiJson<LocalProviderImportResult>('/api/providers/import-local', {
-      method: 'POST',
-      body: '{}',
+  listOAuthProviders() {
+    return apiJson<{ providers: OAuthSubscriptionProvider[] }>('/api/providers/oauth/providers')
+  },
+  startOAuth(providerId: string) {
+    return apiJson<OAuthLoginSession>(
+      '/api/providers/' + encodeURIComponent(providerId) + '/oauth/start',
+      { method: 'POST', body: '{}' },
+    )
+  },
+  getOAuthSession(loginId: string) {
+    return apiJson<OAuthLoginSession>(
+      '/api/providers/oauth/sessions/' + encodeURIComponent(loginId),
+    )
+  },
+  submitOAuthPrompt(loginId: string, payload: { promptId?: string; value: string }) {
+    return apiJson<OAuthLoginSession>(
+      '/api/providers/oauth/sessions/' + encodeURIComponent(loginId) + '/prompt',
+      { method: 'POST', body: JSON.stringify(payload) },
+    )
+  },
+  cancelOAuth(loginId: string) {
+    return apiJson<OAuthLoginSession>(
+      '/api/providers/oauth/sessions/' + encodeURIComponent(loginId) + '/cancel',
+      { method: 'POST', body: '{}' },
+    )
+  },
+  logoutOAuth(providerId: string) {
+    return apiJson<ConfigData>('/api/providers/' + encodeURIComponent(providerId) + '/oauth', {
+      method: 'DELETE',
     })
   },
 }

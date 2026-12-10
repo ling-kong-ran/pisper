@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createApiHandler } from '../http/api-handler.mjs'
 import { AgentRuntimeService } from '../runtime/agent-runtime.mjs'
-import { ProviderDiscoveryService } from '../services/provider-discovery.mjs'
 import { modelCapabilities, updateModelOptions } from '../services/provider-model-options.mjs'
 
 async function fixture(t, extra = {}) {
@@ -314,104 +313,13 @@ test('manual image and mixed capability models survive catalog refresh and runti
   }
 })
 
-test('automatic local import handles Codex bearer and Claude, is idempotent and never exposes credentials', async (t) => {
-  const home = await mkdtemp(join(tmpdir(), 'pisper-local-provider-home-'))
-  t.after(() => rm(home, { recursive: true, force: true }))
-  await mkdir(join(home, '.codex'))
-  await mkdir(join(home, '.claude'))
-  await writeFile(
-    join(home, '.codex', 'config.toml'),
-    'model_provider="custom"\nmodel="local-codex"\n[model_providers.custom]\nname="Local Codex"\nbase_url="http://127.0.0.1:9/v1"\nwire_api="responses"\nexperimental_bearer_token="codex-bearer-test-secret"',
-  )
-  await writeFile(
-    join(home, '.claude', 'settings.json'),
-    JSON.stringify({
-      model: 'local-claude',
-      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'claude-test-secret' },
-    }),
-  )
-  const discovery = new ProviderDiscoveryService({ homeDir: home, env: {} })
-  const publicResult = await discovery.discover()
-  assert.equal(
-    publicResult.providers.find((p) => p.source === 'codex-config').credentialPresent,
-    true,
-  )
-  assert.ok(!JSON.stringify(publicResult).includes('codex-bearer-test-secret'))
-  const { runtime, directory } = await fixture(t, { providerDiscovery: discovery })
-  const [first, duplicate] = await Promise.all([
-    runtime.importLocalProviders(),
-    runtime.importLocalProviders(),
-  ])
-  assert.equal(first.imported.length, 2)
-  assert.deepEqual(first, duplicate)
-  assert.ok(!JSON.stringify(first).includes('codex-bearer-test-secret'))
-  assert.ok(!JSON.stringify(first).includes('claude-test-secret'))
-  const before = await readFile(join(directory, 'auth.json'), 'utf8')
-  assert.equal((await runtime.importLocalProviders()).imported.length, 0)
-  assert.equal(await readFile(join(directory, 'auth.json'), 'utf8'), before)
-  assert.equal(JSON.parse(before)['codex-custom'].key, 'codex-bearer-test-secret')
-  assert.equal(first.config.providers.find((p) => p.id === 'codex-custom').configured, true)
-})
-
-test('automatic import does not overwrite a preconfigured Provider or guess missing credentials', async (t) => {
-  const credential = 'external-test-secret'
-  const discovery = {
-    async discover() {
-      return {
-        providers: [
-          {
-            id: 'conflict',
-            providerId: 'capability-relay',
-            kind: 'configuration',
-            source: 'codex-config',
-            importable: true,
-            credentialPresent: true,
-            fingerprint: 'different',
-          },
-          {
-            id: 'no-auth',
-            providerId: 'missing',
-            source: 'codex-config',
-            importable: true,
-            credentialPresent: false,
-          },
-        ],
-        errors: [],
-      }
-    },
-    async loadConfiguration() {
-      throw Error('Must not import')
-    },
-  }
-  const { runtime, directory } = await fixture(t, { providerDiscovery: discovery })
-  await create(runtime)
-  const before = await readFile(join(directory, 'auth.json'), 'utf8')
-  const result = await runtime.importLocalProviders()
-  assert.equal(result.imported.length, 0)
-  assert.deepEqual(
-    result.skipped.map((item) => item.reason),
-    ['conflict', 'authentication_required'],
-  )
-  assert.equal(await readFile(join(directory, 'auth.json'), 'utf8'), before)
-  assert.ok(!JSON.stringify(result).includes(credential))
-})
-
 // 公共接口保持增量兼容：模型元数据走独立入口，不借全局配置改变运行策略。
-test('model options, deletion and local import HTTP endpoints preserve their payloads', async () => {
+test('model options and deletion HTTP endpoints preserve their payloads', async () => {
   const calls = []
   const handler = createApiHandler({
     async setProviderModelOptions(id, options) {
       calls.push({ id, options })
       return { providers: [{ id, models: [options] }] }
-    },
-    async importLocalProviders() {
-      calls.push('local')
-      return {
-        config: { providers: [] },
-        discovery: { providers: [], errors: [] },
-        imported: [],
-        skipped: [],
-      }
     },
     async deleteProviderModel(id, modelId) {
       if (!modelId) {
@@ -448,9 +356,6 @@ test('model options, deletion and local import HTTP endpoints preserve their pay
   const saved = await request('PUT', '/api/providers/relay/models/options', options)
   assert.equal(saved.status, 200)
   assert.deepEqual(saved.body.providers[0].models[0], options)
-  const imported = await request('POST', '/api/providers/import-local')
-  assert.equal(imported.status, 200)
-  assert.deepEqual(imported.body.imported, [])
   const deleted = await request('DELETE', '/api/providers/relay/models', {
     modelId: 'vendor/model:latest',
   })
@@ -462,7 +367,6 @@ test('model options, deletion and local import HTTP endpoints preserve their pay
   })
   assert.deepEqual(calls, [
     { id: 'relay', options },
-    'local',
     { deleted: { id: 'relay', modelId: 'vendor/model:latest' } },
   ])
 })
@@ -530,51 +434,40 @@ test(
   },
 )
 
-test(
-  'refresh and local auto-import cannot overwrite a queued manual model edit',
-  { timeout: 15000 },
-  async (t) => {
-    let entered, release
-    const started = new Promise((resolve) => {
-      entered = resolve
-    })
-    const held = new Promise((resolve) => {
-      release = resolve
-    })
-    t.after(() => release())
-    const { runtime } = await fixture(t, {
-      providerModelDiscovery: {
-        async discover() {
-          entered()
-          await held
-          return { models: [{ id: 'fixture-model', name: 'Remote catalog name', kind: 'chat' }] }
-        },
+test('refresh cannot overwrite a queued manual model edit', { timeout: 15000 }, async (t) => {
+  let entered, release
+  const started = new Promise((resolve) => {
+    entered = resolve
+  })
+  const held = new Promise((resolve) => {
+    release = resolve
+  })
+  t.after(() => release())
+  const { runtime } = await fixture(t, {
+    providerModelDiscovery: {
+      async discover() {
+        entered()
+        await held
+        return { models: [{ id: 'fixture-model', name: 'Remote catalog name', kind: 'chat' }] }
       },
-      providerDiscovery: {
-        async discover() {
-          return { providers: [], errors: [] }
-        },
-      },
-    })
-    await create(runtime)
-    const refresh = runtime.refreshProviderModels()
-    await started
-    const imports = [runtime.importLocalProviders(), runtime.importLocalProviders()]
-    const save = runtime.setProviderModelOptions('capability-relay', {
-      modelId: 'fixture-model',
-      name: 'Final manual name',
-      capabilities: ['chat', 'image'],
-    })
-    release()
-    const [, firstImport, secondImport] = await Promise.all([refresh, ...imports, save])
-    assert.deepEqual(firstImport, secondImport)
-    const model = (await runtime.getConfig()).providers
-      .find((p) => p.id === 'capability-relay')
-      .models.find((m) => m.id === 'fixture-model')
-    assert.equal(model.name, 'Final manual name')
-    assert.deepEqual(model.capabilities, ['chat', 'image'])
-  },
-)
+    },
+  })
+  await create(runtime)
+  const refresh = runtime.refreshProviderModels()
+  await started
+  const save = runtime.setProviderModelOptions('capability-relay', {
+    modelId: 'fixture-model',
+    name: 'Final manual name',
+    capabilities: ['chat', 'image'],
+  })
+  release()
+  await Promise.all([refresh, save])
+  const model = (await runtime.getConfig()).providers
+    .find((p) => p.id === 'capability-relay')
+    .models.find((m) => m.id === 'fixture-model')
+  assert.equal(model.name, 'Final manual name')
+  assert.deepEqual(model.capabilities, ['chat', 'image'])
+})
 
 test(
   'configuration queue supports nested writes but does not let detached work retain ownership',

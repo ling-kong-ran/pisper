@@ -26,6 +26,64 @@ export type ProviderModel = EntityRecord & {
   added?: boolean
 }
 
+export type OAuthStatus = {
+  status: 'valid' | 'expiring_soon' | 'expired'
+  signedInAt?: number
+  expiresAt?: number
+  remainingMs?: number
+  warnBeforeMs?: number
+  grantTtlMs?: number
+  estimated?: boolean
+  reason?: string
+}
+
+export type OAuthSubscriptionProvider = {
+  id: string
+  name: string
+  oauthName: string
+  loginLabel?: string
+  signedInLabel?: string
+  isSubscription: boolean
+  configured: boolean
+  usingOAuth: boolean
+  modelCount: number
+  sampleModels: Array<{ id: string; name: string }>
+  grantTtlDays?: number
+  termsUrl?: string
+  oauthStatus?: OAuthStatus | null
+}
+
+export type OAuthLoginPrompt = {
+  promptId: string
+  type: 'text' | 'secret' | 'select' | 'manual_code'
+  message: string
+  placeholder?: string
+  options?: Array<{ id: string; label: string; description?: string }>
+}
+
+export type OAuthLoginSession = {
+  loginId: string
+  providerId: string
+  providerName: string
+  oauthName: string
+  status: 'starting' | 'waiting' | 'prompting' | 'exchanging' | 'succeeded' | 'failed' | 'cancelled'
+  authUrl?: string
+  instructions?: string
+  deviceCode?: {
+    userCode: string
+    verificationUri: string
+    intervalSeconds?: number
+    expiresInSeconds?: number
+  }
+  infoMessages?: Array<{ message: string; links?: Array<{ url: string; label?: string }> }>
+  progressMessage?: string
+  prompt?: OAuthLoginPrompt
+  error?: string
+  config?: ConfigData
+  startedAt: number
+  updatedAt: number
+}
+
 export type ProviderConfig = EntityRecord & {
   id: string
   name: string
@@ -38,6 +96,11 @@ export type ProviderConfig = EntityRecord & {
   enabled: boolean
   configured: boolean
   custom?: boolean
+  authMode?: 'api_key' | 'oauth'
+  supportsOAuth?: boolean
+  fixedEndpoint?: boolean
+  fixedModels?: boolean
+  oauthStatus?: OAuthStatus
 }
 
 export type ConfigData = EntityRecord & {
@@ -70,34 +133,6 @@ export type ConfigDraft = {
   organization: string
   thinkingLevel: string
   toolMode: string
-}
-
-export type DiscoveredProvider = EntityRecord & {
-  id: string
-  kind?: 'configuration' | 'authentication'
-  source: string
-  providerName: string
-  authType?: string
-  authVariable?: string
-  models?: ProviderModel[]
-  warnings?: Array<{ code: string }>
-  imported?: boolean
-  conflict?: boolean
-  importable?: boolean
-  api?: string
-  baseUrl?: string
-  location?: string
-}
-
-export type DiscoveryError = { source: string; code: string }
-export type DiscoveryData = { providers: DiscoveredProvider[]; errors: DiscoveryError[] }
-
-export type ProviderImportResult = {
-  kind?: 'configuration' | 'authentication'
-  config: ConfigData
-  discovery: DiscoveryData
-  providerId: string
-  selectedModel?: string
 }
 
 export type ProviderConnectionDraft = {

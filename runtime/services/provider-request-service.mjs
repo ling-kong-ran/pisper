@@ -101,6 +101,7 @@ function authHeaders(model, auth, mode) {
                   'openai-codex-responses',
                   'mistral-conversations',
                   'pi-messages',
+                  'google-interactions',
                 ].includes(protocol)
               ? 'bearer'
               : null

@@ -672,5 +672,14 @@
   "configPage.modelThinkingLevelsAutoHint": "不改动时按模型目录判断；目录里没有的模型到“high”为止。",
   "providerWorkbench.thinkingUnsupportedByModel": "{level}（默认模型不支持）",
   "updateSettings.installerReadyHint": "点“安装”会用系统打开安装包，按提示完成即可；Pisper 不会自动退出。",
-  "updateSettings.installVersion": "安装 {version}"
+  "updateSettings.installVersion": "安装 {version}",
+  "oauth.relogin": "重新登录",
+  "oauth.lessThanOneHour": "不足 1 小时",
+  "oauth.remainingHours": "约 {hours} 小时",
+  "oauth.remainingDays": "约 {days} 天",
+  "oauth.remainingDaysHours": "约 {days} 天 {hours} 小时",
+  "oauth.bannerExpired": "{name} 订阅登录已过期，重新登录后即可继续对话。",
+  "oauth.bannerExpiringSoon": "{name} 订阅登录将在 {remaining} 后过期，建议提前重新登录。",
+  "oauth.remindLater": "稍后提醒",
+  "modelOnboarding.signInSubscription": "登录账号订阅"
 }

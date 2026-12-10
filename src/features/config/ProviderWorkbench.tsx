@@ -7,8 +7,11 @@ import { useId, useState, type ReactNode } from 'react'
 import {
   Brain,
   Check,
+  Clock,
   Copy,
   Image,
+  KeyRound,
+  LogOut,
   MessageSquare,
   MoreHorizontal,
   Plus,
@@ -31,6 +34,7 @@ import {
 import { useUnsavedChanges } from '@/hooks/useUnsavedChanges'
 import { cn } from '@/lib/utils'
 import { providerApiOptions } from './provider-constants'
+import { formatOAuthRemaining, oauthNeedsAttention } from './oauth-expiry'
 import {
   ProviderConnectionEditor,
   isProviderConnectionDirty,
@@ -38,7 +42,7 @@ import {
 } from './ProviderConnectionEditor'
 import { ProviderModelEditor } from './ProviderModelEditor'
 import { getProviderWorkbenchState } from './provider-workbench-state'
-import { SettingsSwitch } from './settings-primitives'
+import { SettingsField, SettingsSwitch } from './settings-primitives'
 import type { ConfigData, ProviderConfig, ProviderModel } from './config-types'
 type Props = {
   config: ConfigData
@@ -48,6 +52,7 @@ type Props = {
   settingDefault: string
   settingModel: string
   deletingModel: string
+  loggingOut?: string
   onSave: (config: ConfigData) => void
   onClone: (provider: ProviderConfig) => void
   onDelete: (provider: ProviderConfig) => void | Promise<void>
@@ -55,8 +60,11 @@ type Props = {
   onToggle: (provider: ProviderConfig, enabled: boolean) => void | Promise<void>
   onSetDefault: (provider: ProviderConfig) => void | Promise<void>
   onSetDefaultModel: (provider: ProviderConfig, model: string) => void | Promise<void>
-  // 列表底部的「添加提供方」入口；未提供时（如独立夹具）不渲染。
+  // 列表顶部/底部的「添加提供方（API 密钥）」入口；未提供时（如独立夹具）不渲染。
   onAddConnection?: () => void
+  // 官方账号订阅 OAuth 登录 / 续期入口。
+  onOpenOAuth?: (providerId?: string) => void
+  onLogoutOAuth?: (provider: ProviderConfig) => void | Promise<void>
   // 分区标题右侧的读数（本地配置自动接入的计数）。
   meta?: ReactNode
 }
@@ -121,7 +129,8 @@ export function ProviderWorkbench(props: Props) {
     props.settingDefault ||
     props.settingModel ||
     props.toggling ||
-    props.deletingModel,
+    props.deletingModel ||
+    props.loggingOut,
   )
   useUnsavedChanges({
     id: `provider-drafts-${draftsId}`,
@@ -161,97 +170,57 @@ export function ProviderWorkbench(props: Props) {
       : provider.id === 'openai-codex'
         ? t('config:configPage.codexCLILoginRequired')
         : t('config:configPage.apiKeyRequired')
-  // 右侧状态一律中性（规格 6.1）：已连接带 ✓，已停用与未连接只是文字。
-  const connectionState = (provider: ProviderConfig) =>
-    !provider.configured ? (
-      t('config:providerWorkbench.notConnected')
-    ) : provider.enabled ? (
+  // 右侧状态：已连接带 ✓；OAuth 临期或已过期时提前在收起行直接弹出「重新登录」按钮。
+  const connectionState = (provider: ProviderConfig) => {
+    const oauthStatus = provider.oauthStatus
+    if (!provider.configured) return t('config:providerWorkbench.notConnected')
+    if (!provider.enabled) return t('config:configPage.disabled2')
+    if (oauthStatus && oauthNeedsAttention(oauthStatus)) {
+      const expired = oauthStatus.status === 'expired'
+      return (
+        <span className="inline-flex items-center gap-2">
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-warning-strong">
+            <Clock className="size-3.5" aria-hidden="true" />
+            {expired
+              ? t('providers:oauth.expiredBadge')
+              : t('providers:oauth.expiringBadge', {
+                  remaining: formatOAuthRemaining(oauthStatus.remainingMs, t),
+                })}
+          </span>
+          {props.onOpenOAuth && (
+            <Button
+              type="button"
+              variant={expired ? 'default' : 'secondary'}
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs max-[650px]:min-h-11 pointer-coarse:min-h-11"
+              onClick={(event) => {
+                event.stopPropagation()
+                props.onOpenOAuth?.(provider.id)
+              }}
+            >
+              <KeyRound className="size-3" aria-hidden="true" />
+              {t('config:oauth.relogin')}
+            </Button>
+          )}
+        </span>
+      )
+    }
+    return (
       <span className="inline-flex items-center gap-1 text-content-secondary">
         <Check className="size-3.5" aria-hidden="true" />
         {t('config:providerWorkbench.connected')}
       </span>
-    ) : (
-      t('config:configPage.disabled2')
     )
+  }
 
-  const detail = (selected: ProviderConfig) => (
-    <div className="@container/card min-w-0" data-provider-detail={selected.id}>
-      {/* 详情第一行：等宽 id、启用开关与操作菜单（设为默认、复制、删除）。 */}
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-stroke-soft py-2">
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-content-muted">
-          {selected.id}
-        </span>
-        <span className="flex items-center gap-2 text-sm text-content-secondary">
-          <span aria-hidden="true">{t('config:configPage.enabled')}</span>
-          <SettingsSwitch
-            value={selected.configured && selected.enabled}
-            disabled={!selected.configured || busy}
-            onChange={() => void props.onToggle(selected, !selected.enabled)}
-            ariaLabel={t('config:configPage.providerEnabled', { name: selected.name })}
-          />
-        </span>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="pointer-coarse:size-11 max-[650px]:size-11"
-              aria-label={t('config:providerWorkbench.actions')}
-            >
-              <MoreHorizontal size={16} />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              disabled={
-                selected.id === defaultId ||
-                !selected.configured ||
-                !selected.enabled ||
-                !selected.defaultModel ||
-                busy
-              }
-              onSelect={() => void props.onSetDefault(selected)}
-            >
-              <Star size={14} />
-              {t('config:configPage.setAsDefaultProvider')}
-            </DropdownMenuItem>
-            <DropdownMenuItem disabled={busy} onSelect={() => props.onClone(selected)}>
-              <Copy size={14} />
-              {t('config:configPage.cloneProvider')}
-            </DropdownMenuItem>
-            {selected.custom && (
-              <DropdownMenuItem
-                className="text-destructive"
-                disabled={busy}
-                onSelect={() => void props.onDelete(selected)}
-              >
-                <Trash2 size={14} />
-                {t('config:configPage.deleteProvider')}
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-      <ProviderConnectionEditor
-        key={selected.id}
-        provider={selected}
-        draft={
-          drafts[selected.id] ?? {
-            name: selected.name,
-            api: selected.api,
-            baseUrl: selected.baseUrl || '',
-            apiKey: '',
-          }
-        }
-        onDraftChange={(draft) => setDrafts((current) => ({ ...current, [selected.id]: draft }))}
-        onSavingChange={setConnectionSaving}
-        onSave={props.onSave}
-      >
-        <div className="mt-2 flex min-h-10 items-center gap-2 border-t border-stroke-soft pt-2">
-          <h3 className="text-[13px] font-medium text-content-muted">
-            {t('config:providerWorkbench.models')}
-            <span className="tabular-nums"> · {selected.models.length}</span>
-          </h3>
+  const renderModelList = (selected: ProviderConfig) => (
+    <>
+      <div className="mt-2 flex min-h-10 items-center gap-2 border-t border-stroke-soft pt-2">
+        <h3 className="text-[13px] font-medium text-content-muted">
+          {t('config:providerWorkbench.models')}
+          <span className="tabular-nums"> · {selected.models.length}</span>
+        </h3>
+        {!selected.fixedModels && (
           <Button
             type="button"
             variant="secondary"
@@ -263,93 +232,95 @@ export function ProviderWorkbench(props: Props) {
             <Plus size={14} />
             {t('providers:modelEditor.add')}
           </Button>
+        )}
+      </div>
+      {selected.models.length > 0 && (
+        <div
+          className={cn(
+            MODEL_GRID,
+            'hidden h-8 text-xs font-medium text-content-muted @min-[560px]/card:grid',
+          )}
+        >
+          <span>{t('providers:modelEditor.id')}</span>
+          <span>{t('config:configPage.displayName')}</span>
+          <span className="text-right">{t('config:providerWorkbench.contextColumn')}</span>
+          <span>{t('providers:modelEditor.capabilities')}</span>
+          <span aria-hidden="true" />
         </div>
-        {selected.models.length > 0 && (
+      )}
+      {selected.models.map((model) => {
+        const isDefaultModel = selected.defaultModel === model.id
+        return (
           <div
+            key={model.id}
+            data-provider-model={model.id}
             className={cn(
               MODEL_GRID,
-              'hidden h-8 text-xs font-medium text-content-muted @min-[560px]/card:grid',
+              'min-h-11.5 border-t border-stroke-soft py-px text-sm text-content-secondary',
             )}
           >
-            <span>{t('providers:modelEditor.id')}</span>
-            <span>{t('config:configPage.displayName')}</span>
-            <span className="text-right">{t('config:providerWorkbench.contextColumn')}</span>
-            <span>{t('providers:modelEditor.capabilities')}</span>
-            <span aria-hidden="true" />
-          </div>
-        )}
-        {selected.models.map((model) => {
-          const isDefaultModel = selected.defaultModel === model.id
-          return (
-            <div
-              key={model.id}
-              data-provider-model={model.id}
-              className={cn(
-                MODEL_GRID,
-                'min-h-11.5 border-t border-stroke-soft py-px text-sm text-content-secondary',
-              )}
+            <button
+              type="button"
+              onClick={() => setEditing({ provider: selected, model })}
+              disabled={busy}
+              className="flex min-h-11 min-w-0 flex-col justify-center rounded-xs py-1 text-left"
+              aria-label={t('providers:modelEditor.editNamed', {
+                name: model.name || model.id,
+              })}
             >
-              <button
-                type="button"
-                onClick={() => setEditing({ provider: selected, model })}
-                disabled={busy}
-                className="flex min-h-11 min-w-0 flex-col justify-center rounded-xs py-1 text-left"
-                aria-label={t('providers:modelEditor.editNamed', {
-                  name: model.name || model.id,
-                })}
-              >
-                <span className="block truncate font-mono text-[12.5px] text-content">
-                  {model.id}
-                </span>
-                {/* 窄详情：名称、上下文与能力折叠为 ID 下的一行读数。 */}
-                <span className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-content-muted @min-[560px]/card:hidden">
-                  <span className="min-w-0 truncate">{model.name || model.id}</span>
-                  <span className="tabular-nums">
-                    <ContextWindowValue model={model} />
-                  </span>
-                  {capabilityIcons(model)}
-                </span>
-              </button>
-              <span className="hidden min-w-0 truncate text-content @min-[560px]/card:block">
-                {model.name || model.id}
+              <span className="block truncate font-mono text-[12.5px] text-content">
+                {model.id}
               </span>
-              <span className="hidden text-right tabular-nums @min-[560px]/card:block">
-                <ContextWindowValue model={model} />
-              </span>
-              <span className="hidden items-center gap-2 text-content-muted @min-[560px]/card:flex">
+              {/* 窄详情：名称、上下文与能力折叠为 ID 下的一行读数。 */}
+              <span className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-content-muted @min-[560px]/card:hidden">
+                <span className="min-w-0 truncate">{model.name || model.id}</span>
+                <span className="tabular-nums">
+                  <ContextWindowValue model={model} />
+                </span>
                 {capabilityIcons(model)}
               </span>
-              <div className="flex items-center justify-end gap-0.5">
-                {model.kind === 'chat' && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className={cn(
-                      'pointer-coarse:size-11 max-[650px]:size-11',
-                      // 默认模型的实心星是状态读数而非禁用控件，保持满不透明度。
-                      isDefaultModel && 'text-star disabled:opacity-100 aria-disabled:opacity-100',
-                    )}
-                    aria-label={t('config:configPage.providerDefaultModel') + ': ' + model.id}
-                    title={t('config:configPage.providerDefaultModel')}
-                    aria-pressed={isDefaultModel}
-                    disabled={busy || !selected.configured || isDefaultModel}
-                    onClick={() => void props.onSetDefaultModel(selected, model.id)}
-                  >
-                    <Star size={15} className={cn(isDefaultModel && 'fill-current')} />
-                  </Button>
-                )}
+            </button>
+            <span className="hidden min-w-0 truncate text-content @min-[560px]/card:block">
+              {model.name || model.id}
+            </span>
+            <span className="hidden text-right tabular-nums @min-[560px]/card:block">
+              <ContextWindowValue model={model} />
+            </span>
+            <span className="hidden items-center gap-2 text-content-muted @min-[560px]/card:flex">
+              {capabilityIcons(model)}
+            </span>
+            <div className="flex items-center justify-end gap-0.5">
+              {model.kind === 'chat' && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  className="pointer-coarse:size-11 max-[650px]:size-11"
-                  aria-label={t('providers:modelEditor.optionsNamed', { name: model.id })}
-                  disabled={busy}
-                  onClick={() => setEditing({ provider: selected, model })}
+                  className={cn(
+                    'pointer-coarse:size-11 max-[650px]:size-11',
+                    // 默认模型的实心星是状态读数而非禁用控件，保持满不透明度。
+                    isDefaultModel && 'text-star disabled:opacity-100 aria-disabled:opacity-100',
+                  )}
+                  aria-label={t('config:configPage.providerDefaultModel') + ': ' + model.id}
+                  title={t('config:configPage.providerDefaultModel')}
+                  aria-pressed={isDefaultModel}
+                  disabled={busy || !selected.configured || isDefaultModel}
+                  onClick={() => void props.onSetDefaultModel(selected, model.id)}
                 >
-                  <SlidersHorizontal size={14} />
+                  <Star size={15} className={cn(isDefaultModel && 'fill-current')} />
                 </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="pointer-coarse:size-11 max-[650px]:size-11"
+                aria-label={t('providers:modelEditor.optionsNamed', { name: model.id })}
+                disabled={busy}
+                onClick={() => setEditing({ provider: selected, model })}
+              >
+                <SlidersHorizontal size={14} />
+              </Button>
+              {!selected.fixedModels && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -364,13 +335,169 @@ export function ProviderWorkbench(props: Props) {
                 >
                   <Trash2 size={14} />
                 </Button>
-              </div>
+              )}
             </div>
-          )
-        })}
-      </ProviderConnectionEditor>
-    </div>
+          </div>
+        )
+      })}
+    </>
   )
+
+  const detail = (selected: ProviderConfig) => {
+    const isOAuth = selected.authMode === 'oauth'
+    const oauthStatus = selected.oauthStatus
+    const oauthNeedsRenewal = oauthNeedsAttention(oauthStatus)
+    return (
+      <div className="@container/card min-w-0" data-provider-detail={selected.id}>
+        {/* 详情第一行：等宽 id、启用开关与操作菜单（设为默认、复制、删除）。 */}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-stroke-soft py-2">
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-content-muted">
+            {selected.id}
+          </span>
+          <span className="flex items-center gap-2 text-sm text-content-secondary">
+            <span aria-hidden="true">{t('config:configPage.enabled')}</span>
+            <SettingsSwitch
+              value={selected.configured && selected.enabled}
+              disabled={!selected.configured || busy}
+              onChange={() => void props.onToggle(selected, !selected.enabled)}
+              ariaLabel={t('config:configPage.providerEnabled', { name: selected.name })}
+            />
+          </span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="pointer-coarse:size-11 max-[650px]:size-11"
+                aria-label={t('config:providerWorkbench.actions')}
+              >
+                <MoreHorizontal size={16} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={
+                  selected.id === defaultId ||
+                  !selected.configured ||
+                  !selected.enabled ||
+                  !selected.defaultModel ||
+                  busy
+                }
+                onSelect={() => void props.onSetDefault(selected)}
+              >
+                <Star size={14} />
+                {t('config:configPage.setAsDefaultProvider')}
+              </DropdownMenuItem>
+              {!isOAuth && (
+                <DropdownMenuItem disabled={busy} onSelect={() => props.onClone(selected)}>
+                  <Copy size={14} />
+                  {t('config:configPage.cloneProvider')}
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                className="text-destructive"
+                disabled={busy}
+                onSelect={() => void props.onDelete(selected)}
+              >
+                <Trash2 size={14} />
+                {t('config:configPage.deleteProvider')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+
+        {/* OAuth 订阅型提供方：展示账号登录状态、提前续期按钮与只读官方端点，不显示 API Key 框。 */}
+        {isOAuth ? (
+          <div className="min-w-0">
+            <div className="divide-y divide-stroke-soft">
+              <SettingsField
+                label={t('providers:oauth.accountSubscription')}
+                help={
+                  oauthStatus?.status === 'expired'
+                    ? t('providers:oauth.detailExpiredHint')
+                    : oauthStatus?.status === 'expiring_soon'
+                      ? t('providers:oauth.detailExpiringHint', {
+                          remaining: formatOAuthRemaining(oauthStatus.remainingMs, t),
+                        })
+                      : oauthStatus?.expiresAt
+                        ? t('providers:oauth.detailValidUntilHint', {
+                            remaining: formatOAuthRemaining(oauthStatus.remainingMs, t),
+                          })
+                        : t('providers:oauth.detailConnectedHint')
+                }
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  {props.onOpenOAuth && (
+                    <Button
+                      type="button"
+                      variant={oauthNeedsRenewal ? 'default' : 'secondary'}
+                      size="sm"
+                      className="max-[650px]:h-11"
+                      disabled={busy}
+                      onClick={() => props.onOpenOAuth?.(selected.id)}
+                    >
+                      <KeyRound size={14} />
+                      {selected.configured
+                        ? t('config:oauth.relogin')
+                        : t('providers:oauth.signIn')}
+                    </Button>
+                  )}
+                  {selected.configured && props.onLogoutOAuth && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="text-content-muted hover:text-danger max-[650px]:h-11"
+                      disabled={busy}
+                      loading={props.loggingOut === selected.id}
+                      onClick={() => void props.onLogoutOAuth?.(selected)}
+                    >
+                      <LogOut size={14} />
+                      {t('providers:oauth.logout')}
+                    </Button>
+                  )}
+                </div>
+              </SettingsField>
+              <SettingsField
+                label={t('config:configPage.apiProtocol')}
+                help={<span className="font-mono">{selected.api}</span>}
+              >
+                <div className="min-w-0 space-y-0.5 text-sm text-content-secondary">
+                  <div>{providerApiLabel(selected.api)}</div>
+                  {selected.baseUrl && (
+                    <div className="truncate font-mono text-xs text-content-muted">
+                      {selected.baseUrl}
+                    </div>
+                  )}
+                </div>
+              </SettingsField>
+            </div>
+            {renderModelList(selected)}
+          </div>
+        ) : (
+          <ProviderConnectionEditor
+            key={selected.id}
+            provider={selected}
+            draft={
+              drafts[selected.id] ?? {
+                name: selected.name,
+                api: selected.api,
+                baseUrl: selected.baseUrl || '',
+                apiKey: '',
+              }
+            }
+            onDraftChange={(draft) =>
+              setDrafts((current) => ({ ...current, [selected.id]: draft }))
+            }
+            onSavingChange={setConnectionSaving}
+            onSave={props.onSave}
+          >
+            {renderModelList(selected)}
+          </ProviderConnectionEditor>
+        )}
+      </div>
+    )
+  }
 
   return (
     <FeatureSection
@@ -379,6 +506,37 @@ export function ProviderWorkbench(props: Props) {
       title={t('config:providerWorkbench.providers')}
       count={providers.length}
       meta={props.meta}
+      actions={
+        (props.onOpenOAuth || props.onAddConnection) && (
+          <>
+            {props.onOpenOAuth && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-connect-subscription
+                disabled={busy}
+                onClick={() => props.onOpenOAuth?.()}
+              >
+                <KeyRound size={14} />
+                {t('providers:oauth.connectSubscription')}
+              </Button>
+            )}
+            {props.onAddConnection && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={props.onAddConnection}
+              >
+                <Plus size={14} />
+                {t('providers:oauth.addApiKey')}
+              </Button>
+            )}
+          </>
+        )
+      }
     >
       {providers.length > 0 ? (
         <FeatureList>
@@ -395,9 +553,13 @@ export function ProviderWorkbench(props: Props) {
                   </span>
                 }
                 name={provider.name}
-                // 已连接时右边已经写明状态，密钥状态只在还没配好时才值得占位置。
+                // 已连接时右边已经写明状态；订阅连接简明标出“账号订阅”。
                 description={[
-                  ...(provider.configured ? [] : [keyState(provider)]),
+                  ...(provider.configured
+                    ? provider.authMode === 'oauth'
+                      ? [t('providers:oauth.accountSubscription')]
+                      : []
+                    : [keyState(provider)]),
                   t('config:configPage.countModels', { count: provider.models.length }),
                   providerApiLabel(provider.api),
                 ].join(' · ')}
@@ -429,6 +591,18 @@ export function ProviderWorkbench(props: Props) {
           <p className="max-w-sm text-xs text-content-muted">
             {t('config:providerWorkbench.addConnectionHint')}
           </p>
+          {props.onOpenOAuth && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="mt-2 max-[650px]:h-11"
+              onClick={() => props.onOpenOAuth?.()}
+            >
+              <KeyRound size={14} />
+              {t('providers:oauth.connectSubscription')}
+            </Button>
+          )}
         </div>
       )}
       {props.onAddConnection && (
@@ -437,7 +611,7 @@ export function ProviderWorkbench(props: Props) {
           data-add-provider
           disabled={busy}
           onClick={props.onAddConnection}
-          className="flex min-h-[52px] w-full min-w-0 items-center gap-2.5 text-left text-sm text-content-secondary transition-colors duration-(--d-fast) hover:text-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50"
+          className="flex min-h-[52px] w-full min-w-0 items-center gap-2.5 border-b border-stroke text-left text-sm text-content-secondary transition-colors duration-(--d-fast) hover:text-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50"
         >
           <Plus size={16} aria-hidden="true" className="flex-none text-content-muted" />
           <span className="flex-none">{t('config:providerWorkbench.addProvider')}</span>

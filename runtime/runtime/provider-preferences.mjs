@@ -20,38 +20,58 @@ import { normalizeToolMode } from '../tools/builtin-catalog.mjs'
 import { createOpenAIRequestFetch, usesOpenAISdk } from '../services/openai-request-transport.mjs'
 import { streamWithProgressDeadline } from './provider-stream-deadline.mjs'
 import { withAnthropicStreamCompatibility } from '../services/anthropic-stream-compat.mjs'
+import {
+  OAUTH_GRANT_POLICIES,
+  computeOAuthStatus,
+  readAuthFileMtime,
+  readOAuthMeta,
+} from '../services/provider-oauth-service.mjs'
 
 // 官方 Provider 的 OAuth 凭据只发往官方端点：中转站要用独立 Provider ID 和 API Key，避免登录凭据外发。
 const OFFICIAL_OAUTH_ONLY =
   'OAuth sign-in only reaches the official endpoint; use a separate provider ID and API key for relays'
 
 // 内置 Provider 标识与展示名；其余自定义 Provider 由用户配置。
+// 顺序保持 openai 在首位：无已配置连接时的默认回退仍优先指向 openai，避免破坏既有契约。
 const KNOWN_PROVIDERS = [
   'openai',
   'openai-codex',
   'anthropic',
   'google',
+  'google-ai-ultra',
+  'github-copilot',
   'deepseek',
   'xai',
+  'meta',
   'openrouter',
   'kimi-coding',
   'zai-coding-cn',
 ]
 const PROVIDER_LABELS = {
+  'google-ai-ultra': 'Google AI Ultra',
   openai: 'OpenAI',
   'openai-codex': 'OpenAI Codex',
   anthropic: 'Anthropic',
   google: 'Google',
+  'github-copilot': 'GitHub Copilot',
   deepseek: 'DeepSeek',
   xai: 'xAI',
+  meta: 'Meta',
   openrouter: 'OpenRouter',
   'kimi-coding': 'Kimi Code',
   'zai-coding-cn': 'GLM',
 }
 // 官方 OAuth Provider 的合法主机：检测自定义端点时以此为准。
 const OFFICIAL_OAUTH_HOSTS = {
+  'google-ai-ultra': 'generativelanguage.googleapis.com',
   'openai-codex': 'chatgpt.com',
+  openai: 'api.openai.com',
   anthropic: 'api.anthropic.com',
+  'github-copilot': 'api.individual.githubcopilot.com',
+  'kimi-coding': 'api.kimi.com',
+  xai: 'api.x.ai',
+  meta: 'api.meta.ai',
+  openrouter: 'openrouter.ai',
 }
 
 // 检测 Provider 是否配置了非官方端点：官方 OAuth Provider 若被指向自定义 Base URL，
@@ -81,14 +101,17 @@ const PROVIDER_API_IDS = new Set([
   'google-generative-ai',
 ])
 const PROVIDER_DEFAULT_BASE_URLS = {
+  'google-ai-ultra': 'https://generativelanguage.googleapis.com/v1beta',
   openai: 'https://api.openai.com/v1',
   'openai-codex': 'https://chatgpt.com/backend-api',
   // anthropic-messages 协议的 baseUrl 不带 /v1：SDK 会自己拼 /v1/messages，
   // 带 /v1 会出现 /v1/v1/messages（404/403）。
   anthropic: 'https://api.anthropic.com',
   google: 'https://generativelanguage.googleapis.com/v1beta',
+  'github-copilot': 'https://api.individual.githubcopilot.com',
   deepseek: 'https://api.deepseek.com',
   xai: 'https://api.x.ai/v1',
+  meta: 'https://api.meta.ai/v1',
   openrouter: 'https://openrouter.ai/api/v1',
   'kimi-coding': 'https://api.kimi.com/coding/v1',
   'zai-coding-cn': 'https://open.bigmodel.cn/api/paas/v4',
@@ -107,7 +130,13 @@ function modelRank(provider, model) {
   const id = model.id.toLowerCase()
   if ((provider === 'openai' || provider === 'openai-codex') && id.startsWith('gpt-5')) return 100
   if (provider === 'anthropic' && /claude-(opus|sonnet)-4/.test(id)) return 100
-  if (provider === 'google' && /gemini-(3|2\.5)/.test(id)) return 100
+  if (provider === 'google-ai-ultra') {
+    if (id === 'gemini-4-neon') return 120
+    if (id === 'gemini-4-hydrogen') return 115
+    if (id === 'gemini-4-carbon') return 110
+    if (id === 'gemini-3.5-flash-lite') return 100
+  }
+  if (provider === 'google' && /gemini-(4|3|2\.5)/.test(id)) return 100
   if (provider === 'deepseek' && /reasoner|chat/.test(id)) return 90
   if (provider === 'kimi-coding') {
     if (id === 'k3') return 120
@@ -314,7 +343,6 @@ export class ProviderPreferences {
     modelsPath,
     appConfigPath,
     providerUserAgent,
-    providerDiscovery,
     providerModelDiscovery,
     providerModelCatalog,
     providerKeyring,
@@ -329,7 +357,6 @@ export class ProviderPreferences {
     invalidateSessionRuntimes,
     reloadModelRuntime,
     getConfig,
-    getProviderDiscovery,
     discoverProviderModels,
     reconcileDefaultModel,
     providerState,
@@ -338,7 +365,6 @@ export class ProviderPreferences {
     this.modelsPath = modelsPath
     this.appConfigPath = appConfigPath
     this.providerUserAgent = providerUserAgent
-    this.providerDiscovery = providerDiscovery
     this.providerModelDiscovery = providerModelDiscovery
     this.providerModelCatalog = providerModelCatalog
     this.providerKeyring = providerKeyring
@@ -354,7 +380,6 @@ export class ProviderPreferences {
     this.invalidateSessionRuntimes = invalidateSessionRuntimes
     this.reloadModelRuntime = reloadModelRuntime
     this.getConfigFacade = getConfig
-    this.getProviderDiscoveryFacade = getProviderDiscovery
     this.discoverProviderModelsFacade = discoverProviderModels
     this.reconcileDefaultModelFacade = reconcileDefaultModel
     this.providerState = providerState
@@ -684,160 +709,6 @@ export class ProviderPreferences {
     return chatModels[0]?.id || ''
   }
 
-  // 发现外部 Provider 配置（CLI 登录/文件导入等），标注已导入/冲突状态。
-  async getProviderDiscovery() {
-    const modelRuntime = this.getModelRuntime()
-    const [discovery, credentials, modelsJson, appConfig] = await Promise.all([
-      this.providerDiscovery.discover(),
-      readJson(this.authPath, {}),
-      readJson(this.modelsPath, { providers: {} }),
-      readJson(this.appConfigPath, { providerImports: {} }),
-    ])
-    return {
-      ...discovery,
-      providers: discovery.providers.map((provider) => {
-        const importedFingerprint = appConfig.providerImports?.[provider.id]?.fingerprint
-        const imported =
-          importedFingerprint === provider.fingerprint &&
-          (provider.kind === 'authentication'
-            ? Boolean(credentials[provider.providerId])
-            : Boolean(modelsJson.providers?.[provider.providerId]))
-        const conflict =
-          provider.kind === 'authentication'
-            ? Boolean(credentials[provider.providerId]) && !imported
-            : Boolean(modelsJson.providers?.[provider.providerId]) && !imported
-        return {
-          ...provider,
-          configured:
-            Boolean(credentials[provider.providerId]) ||
-            modelRuntime.hasConfiguredAuth(provider.providerId),
-          imported,
-          conflict,
-        }
-      }),
-    }
-  }
-
-  // 自动接入仅补齐尚未导入且无冲突的本地 CLI 配置；绝不覆盖用户已有凭据。
-  async importLocalProviders() {
-    if (this.localImportPromise) return this.localImportPromise
-    this.localImportPromise = this.withConfigurationWrite(async () => {
-      let discovery = await this.getProviderDiscovery()
-      const imported = []
-      const skipped = []
-      for (const candidate of discovery.providers) {
-        if (candidate.imported || !candidate.importable) continue
-        if (candidate.conflict || (!candidate.credentialPresent && !candidate.configured)) {
-          skipped.push({
-            id: candidate.id,
-            source: candidate.source,
-            reason: candidate.conflict ? 'conflict' : 'authentication_required',
-          })
-          continue
-        }
-        try {
-          const result = await this.importDiscoveredProvider(candidate.id)
-          imported.push({
-            id: candidate.id,
-            providerId: result.providerId,
-            source: candidate.source,
-          })
-        } catch {
-          // 文件可能在扫描后被 CLI 更新；失败仅暴露状态，不把原始凭据/解析内容带到浏览器。
-          skipped.push({ id: candidate.id, source: candidate.source, reason: 'import_failed' })
-        }
-      }
-      discovery = await this.getProviderDiscovery()
-      return { imported, skipped, discovery, config: await this.getConfigFacade() }
-    })
-    try {
-      return await this.localImportPromise
-    } finally {
-      this.localImportPromise = null
-    }
-  }
-
-  // 导入发现的 Provider：官方 OAuth Provider 带自定义端点时拒绝导入（防凭据外发）。
-  async importDiscoveredProvider(discoveryId) {
-    const loaded = await this.providerDiscovery.loadConfiguration(String(discoveryId || '').trim())
-    const [credentials, modelsJson, appConfig] = await Promise.all([
-      readJson(this.authPath, {}),
-      readJson(this.modelsPath, { providers: {} }),
-      readJson(this.appConfigPath, {
-        toolMode: 'full',
-        disabledProviders: [],
-        providerImports: {},
-      }),
-    ])
-    modelsJson.providers ||= {}
-    const existingProvider = modelsJson.providers[loaded.providerId]
-    if (
-      loaded.kind === 'authentication' &&
-      hasNonOfficialOAuthEndpoint(loaded.providerId, existingProvider)
-    )
-      throw pisperError(
-        'forbidden',
-        'login',
-        'this official provider has a custom Base URL; use a separate provider ID for relays',
-      )
-    if (
-      loaded.kind !== 'authentication' &&
-      existingProvider &&
-      JSON.stringify(existingProvider) !== JSON.stringify(loaded.providerConfig)
-    )
-      throw pisperError('exists', 'provider', 'model config; not overwritten', { status: 400 })
-    if (
-      loaded.credential &&
-      credentials[loaded.providerId] &&
-      JSON.stringify(credentials[loaded.providerId]) !== JSON.stringify(loaded.credential)
-    )
-      throw pisperError('exists', 'provider', 'credentials; not overwritten', { status: 400 })
-
-    if (loaded.kind !== 'authentication') {
-      // 导入的本地配置同样按协议归一化 Base URL（防 anthropic 端点 /v1/v1）。
-      const providerConfig = { ...(loaded.providerConfig || {}) }
-      if (providerConfig.baseUrl) {
-        providerConfig.baseUrl = normalizeProtocolBaseUrl(
-          providerConfig.baseUrl,
-          providerConfig.api,
-        )
-      }
-      modelsJson.providers[loaded.providerId] = providerConfig
-      await writeJsonAtomic(this.modelsPath, modelsJson)
-    }
-    if (loaded.credential && !credentials[loaded.providerId]) {
-      credentials[loaded.providerId] = loaded.credential
-      await writeJsonAtomic(this.authPath, credentials, { mode: 0o600 })
-    }
-
-    const disabledProviders = new Set(appConfig.disabledProviders || [])
-    disabledProviders.delete(loaded.providerId)
-    const providerImports = { ...(appConfig.providerImports || {}) }
-    providerImports[String(discoveryId)] = {
-      providerId: loaded.providerId,
-      fingerprint: loaded.fingerprint,
-      source: loaded.source,
-    }
-    await writeJsonAtomic(this.appConfigPath, {
-      ...appConfig,
-      disabledProviders: [...disabledProviders],
-      providerImports,
-    })
-
-    await this.reloadModelRuntime()
-    this.invalidateSessionRuntimes()
-    // 首次安装兜底：全局默认模型仍为空时，用刚导入的 Provider 补齐默认，
-    // 否则新会话会回退到内置兜底模型（可能与账号权限不符，表现为 404）。
-    await this.bootstrapDefaultModel(loaded.providerId, loaded.selectedModel)
-    return {
-      kind: loaded.kind,
-      providerId: loaded.providerId,
-      selectedModel: loaded.selectedModel,
-      config: await this.getConfigFacade(),
-      discovery: await this.getProviderDiscoveryFacade(),
-    }
-  }
-
   // 首次安装兜底：当前默认模型不可用时（出厂默认 openai 无鉴权/模型已不存在），
   // 把刚配置好的 Provider/模型设为默认；默认可用时不动，尊重用户显式选择。
   async bootstrapDefaultModel(providerId, preferredModelId = '') {
@@ -950,12 +821,20 @@ export class ProviderPreferences {
   async getConfig() {
     const settings = this.getSettingsManager().getGlobalSettings()
     const modelRuntime = this.getModelRuntime()
-    const appConfig = await readJson(this.appConfigPath, { toolMode: 'full' })
-    const modelsJson = await readJson(this.modelsPath, { providers: {} })
-    const credentials = await readJson(this.authPath, {})
+    const [appConfig, modelsJson, credentials, oauthMeta, authMtime] = await Promise.all([
+      readJson(this.appConfigPath, { toolMode: 'full' }),
+      readJson(this.modelsPath, { providers: {} }),
+      readJson(this.authPath, {}),
+      readOAuthMeta(this.appConfigPath),
+      readAuthFileMtime(this.authPath),
+    ])
     const runtimeProviders = modelRuntime.getProviders()
     const providerIds = [
-      ...new Set([...KNOWN_PROVIDERS, ...Object.keys(modelsJson.providers || {})]),
+      ...new Set([
+        ...KNOWN_PROVIDERS,
+        ...Object.keys(modelsJson.providers || {}),
+        ...Object.keys(credentials || {}),
+      ]),
     ]
     const disabledProviders = new Set(appConfig.disabledProviders || [])
     const keySummaries = Object.fromEntries(
@@ -1019,13 +898,27 @@ export class ProviderPreferences {
         const defaultModel = chatModels.some((model) => model.id === preferredModel)
           ? preferredModel
           : chatModels[0]?.id || ''
+        const credential = credentials[id]
+        const policy = OAUTH_GRANT_POLICIES[id]
+        const supportsOAuth = Boolean(runtimeProvider?.auth?.oauth)
+        const usingOAuth = isOAuthCredential(credential)
+        const oauthOnly = supportsOAuth && !runtimeProvider?.auth?.apiKey
+        const authMode = usingOAuth || oauthOnly ? 'oauth' : 'api_key'
+        const oauthStatus = computeOAuthStatus(id, credential, oauthMeta[id], {
+          fallbackSignedInAt: authMtime,
+        })
         return {
           id,
           name: overlay.name || PROVIDER_LABELS[id] || runtimeProvider?.name || id,
           type,
-          configured: Boolean(credentials[id]) || modelRuntime.hasConfiguredAuth(id),
+          configured: Boolean(credential) || modelRuntime.hasConfiguredAuth(id),
           enabled: !disabledProviders.has(id),
           custom: !KNOWN_PROVIDERS.includes(id),
+          authMode,
+          supportsOAuth,
+          fixedEndpoint: Boolean(policy?.fixedEndpoint || id === 'openai-codex'),
+          fixedModels: Boolean(policy?.fixedModels),
+          oauthStatus: oauthStatus || undefined,
           api: overlay.api || modelRuntime.getModels(id)[0]?.api || 'openai-responses',
           baseUrl: overlay.baseUrl || PROVIDER_DEFAULT_BASE_URLS[id] || '',
           organization: overlay.headers?.['OpenAI-Organization'] || '',
@@ -1868,7 +1761,8 @@ export class ProviderPreferences {
       const providerIds = new Set([...KNOWN_PROVIDERS, ...Object.keys(modelsJson.providers || {})])
       const jobs = []
       for (const provider of providerIds) {
-        if (disabled.has(provider) || provider === 'openai-codex') continue
+        if (disabled.has(provider) || provider === 'openai-codex' || provider === 'google-ai-ultra')
+          continue
         const overlay = modelsJson.providers?.[provider] || {}
         const baseUrl = String(overlay.baseUrl || PROVIDER_DEFAULT_BASE_URLS[provider] || '').trim()
         if (!baseUrl) continue
@@ -2273,34 +2167,42 @@ export class ProviderPreferences {
     return this.getConfigFacade()
   }
 
-  // 删除自定义 Provider：内置 Provider 不可删，同时清理密钥/配置/目录/默认设置。
+  // 删除 Provider 连接：自定义与已配置的内置连接均可删除，统一清理密钥/OAuth/配置/目录/默认设置。
   async deleteProvider(id) {
     const provider = String(id || '').trim()
-    if (KNOWN_PROVIDERS.includes(provider)) {
-      throw pisperError(
-        'forbidden',
-        'provider',
-        'built-in providers can be disabled, not deleted',
-        { status: 400 },
-      )
+    if (!provider) return null
+    const [modelsJson, credentials, appConfig] = await Promise.all([
+      readJson(this.modelsPath, { providers: {} }),
+      readJson(this.authPath, {}),
+      readJson(this.appConfigPath, {
+        toolMode: 'full',
+        disabledProviders: [],
+      }),
+    ])
+    const hasOverlay = Boolean(modelsJson.providers?.[provider])
+    const hasCredential = Boolean(credentials[provider])
+    const hasAppState =
+      Boolean(appConfig.disabledProviders?.includes(provider)) ||
+      Boolean(appConfig.providerTypes?.[provider]) ||
+      Boolean(appConfig.providerDefaultModels?.[provider]) ||
+      Boolean(appConfig.oauthSessions?.[provider])
+    if (!hasOverlay && !hasCredential && !hasAppState) return null
+
+    if (hasOverlay) {
+      delete modelsJson.providers[provider]
+      await writeJsonAtomic(this.modelsPath, modelsJson)
     }
-    const modelsJson = await readJson(this.modelsPath, { providers: {} })
-    if (!modelsJson.providers?.[provider]) return null
-    delete modelsJson.providers[provider]
-    await writeJsonAtomic(this.modelsPath, modelsJson)
-    const credentials = await readJson(this.authPath, {})
-    delete credentials[provider]
-    await this.writeAuth(credentials)
+    if (hasCredential) {
+      delete credentials[provider]
+      await this.writeAuth(credentials)
+    }
     await this.providerKeyring.remove(provider)
-    const appConfig = await readJson(this.appConfigPath, {
-      toolMode: 'full',
-      disabledProviders: [],
-    })
     appConfig.disabledProviders = (appConfig.disabledProviders || []).filter(
       (item) => item !== provider,
     )
     if (appConfig.providerTypes) delete appConfig.providerTypes[provider]
     if (appConfig.providerDefaultModels) delete appConfig.providerDefaultModels[provider]
+    if (appConfig.oauthSessions) delete appConfig.oauthSessions[provider]
     if (appConfig.visualDefaultModels) {
       for (const [kind, reference] of Object.entries(appConfig.visualDefaultModels)) {
         if (String(reference).toLowerCase().startsWith(`${provider.toLowerCase()}/`))
@@ -2317,7 +2219,10 @@ export class ProviderPreferences {
       const disabledProviders = new Set(appConfig.disabledProviders || [])
       const alternative = modelRuntime.getProviders().find((item) => {
         const type =
-          providerTypes[item.id] || inferredProviderType(modelsJson.providers?.[item.id] || {})
+          providerTypes[item.id] ||
+          (KNOWN_PROVIDERS.includes(item.id)
+            ? 'chat'
+            : inferredProviderType(modelsJson.providers?.[item.id] || {}))
         return (
           item.id !== provider &&
           type !== 'visual' &&
@@ -2334,8 +2239,10 @@ export class ProviderPreferences {
           settings,
         })
         settingsManager.setDefaultModelAndProvider(alternative.id, alternativeModel)
-        await settingsManager.flush()
+      } else {
+        settingsManager.setDefaultModelAndProvider('', '')
       }
+      await settingsManager.flush()
     }
     await this.reloadModelRuntime()
     this.invalidateSessionRuntimes()

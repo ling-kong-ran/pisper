@@ -310,14 +310,14 @@ export function VisualGenerationSettings({
               <p className="text-xs text-content-muted">{t('config:configPage.visualEmptyHint')}</p>
             )}
             {(imageModels.length > 0 || videoModels.length > 0) && (
-              <div className="mt-3 flex flex-col gap-2 border-t border-stroke-soft pt-3">
+              <div className="mt-3 divide-y divide-stroke-soft border-t border-stroke-soft">
                 {imageModels.length > 0 && (
-                  <div className="flex items-center gap-2">
-                    <span className="w-16 flex-none text-xs text-content-muted">
+                  <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,280px)] items-center gap-x-6 py-2.5 max-[650px]:grid-cols-1 max-[650px]:gap-y-1.5">
+                    <span className="text-sm text-content">
                       {t('config:configPage.visualImageModel')}
                     </span>
                     <AppSelect
-                      className="min-w-0 flex-1"
+                      className="w-full"
                       value={status?.imageSelection || ''}
                       disabled={selecting === 'image'}
                       aria-label={t('config:configPage.visualImageModel')}
@@ -336,12 +336,12 @@ export function VisualGenerationSettings({
                   </div>
                 )}
                 {videoModels.length > 0 && (
-                  <div className="flex items-center gap-2">
-                    <span className="w-16 flex-none text-xs text-content-muted">
+                  <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,280px)] items-center gap-x-6 py-2.5 max-[650px]:grid-cols-1 max-[650px]:gap-y-1.5">
+                    <span className="text-sm text-content">
                       {t('config:configPage.visualVideoModel')}
                     </span>
                     <AppSelect
-                      className="min-w-0 flex-1"
+                      className="w-full"
                       value={status?.videoSelection || ''}
                       disabled={selecting === 'video'}
                       aria-label={t('config:configPage.visualVideoModel')}
@@ -359,11 +359,11 @@ export function VisualGenerationSettings({
                     </AppSelect>
                   </div>
                 )}
-                <small className="text-xs text-content-muted">
+                <p className="pt-2.5 text-xs text-content-muted">
                   {t(
                     'config:configPage.visualModelsAreSelectedByTheVisualGenerationToolAndDoNotAppearInTheChatModelList',
                   )}
-                </small>
+                </p>
               </div>
             )}
           </SettingsCard>

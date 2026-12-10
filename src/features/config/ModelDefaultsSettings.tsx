@@ -1,12 +1,15 @@
+import './provider-messages'
 // 设置 › 模型的默认值（效果图 desktop-settings-light.png、样稿 settings.html）：页标题下面三行设置——
 // 默认模型（跨提供方的对话模型）、思考强度、可用工具。选中即保存，没有单独的“保存”键。
 // 辅助模型：起标题、压缩上下文、整理记忆这类后台杂活用的模型，不设置时各自跟随原来的模型。
 // 思考强度与可用工具原先在“更多设置 › Agent 运行策略”卡片里，挪到这里后那张卡片删除；搜索“运行策略”直接定位到这几行。
 // 备用模型：主模型重试用尽或额度耗尽时，运行中按顺序切换（最多两个）。
 import { useEffect, useId, useState, type ReactNode } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { useI18n } from '@/app/use-i18n'
 import { AppSelect } from '@/components/AppSelect'
-import { FeatureAlert } from '@/components/app/FeaturePage'
+import { FeatureAlert, FeatureSection } from '@/components/app/FeaturePage'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { OrbitSpinner } from '@/components/ui/spinner'
 import { compactModelName } from '@/lib/model-display'
 import { apiJson } from '@/lib/api'
@@ -100,6 +103,7 @@ export function ModelDefaultsSettings({
   useEffect(() => {
     setAuxiliary(config.auxiliaryModel || '')
   }, [config.auxiliaryModel])
+  const [routingOpen, setRoutingOpen] = useState(false)
 
   const defaultProviderId = config.defaultProvider || config.provider
   const defaultModel = config.defaultModel || config.model
@@ -218,16 +222,22 @@ export function ModelDefaultsSettings({
       ))}
     </AppSelect>
   )
+  const routingSummaryParts = [
+    fallbacks.length > 0
+      ? t('providers:settings.fallbackCountSummary', { count: fallbacks.length })
+      : '',
+    auxiliary ? t('providers:settings.auxiliaryConfiguredSummary') : '',
+  ].filter(Boolean)
+  const routingSummary =
+    routingSummaryParts.join(' · ') || t('providers:settings.routingNotConfigured')
+
   return (
-    <section
+    <FeatureSection
       data-config-card="models-current-model"
-      aria-labelledby={`${id}-heading`}
+      title={t('providers:settings.defaultsSection')}
       aria-busy={saving || undefined}
       className="mt-6 min-w-0"
     >
-      <h2 id={`${id}-heading`} className="sr-only">
-        {t('config:configPage.currentChatModel')}
-      </h2>
       <div data-config-target="models-runtime-policy" className="border-t border-stroke">
         <DefaultsRow
           labelId={`${id}-model`}
@@ -255,52 +265,6 @@ export function ModelDefaultsSettings({
                   model.name || model.id,
                   chatOptions.map((option) => option.model.name || option.model.id),
                 )} · ${provider.name}`}
-              </option>
-            ))}
-          </AppSelect>
-        </DefaultsRow>
-        <DefaultsRow
-          labelId={`${id}-fallback`}
-          label={t('config:providerWorkbench.fallbackModels')}
-          hint={t('config:providerWorkbench.fallbackModelsHint')}
-        >
-          <div className="flex min-w-0 flex-col gap-2">
-            <span id={`${id}-fallback-1`} className="sr-only">
-              {t('config:providerWorkbench.fallbackFirst')}
-            </span>
-            {fallbackSelect(0, `${id}-fallback ${id}-fallback-1`)}
-            {/* 第二个备用只有选了第一个之后才有意义：之前不放一个禁用的空下拉。 */}
-            {fallbacks[0] && (
-              <>
-                <span id={`${id}-fallback-2`} className="sr-only">
-                  {t('config:providerWorkbench.fallbackSecond')}
-                </span>
-                {fallbackSelect(1, `${id}-fallback ${id}-fallback-2`)}
-              </>
-            )}
-          </div>
-        </DefaultsRow>
-        <DefaultsRow
-          labelId={`${id}-auxiliary`}
-          label={t('config:providerWorkbench.auxiliaryModel')}
-          hint={t('config:providerWorkbench.auxiliaryModelHint')}
-        >
-          <AppSelect
-            aria-labelledby={`${id}-auxiliary`}
-            aria-describedby={`${id}-auxiliary-hint`}
-            className="w-full"
-            disabled={!chatOptions.length || busy || saving}
-            value={auxiliary}
-            onChange={(event) => void saveAuxiliary(event.target.value)}
-          >
-            <option value="">{t('config:providerWorkbench.auxiliaryFollowSession')}</option>
-            {/* 已保存但现在不可用的辅助模型也显示出来，便于用户看见并换掉。 */}
-            {auxiliary && !chatOptions.some((option) => fallbackRef(option) === auxiliary) && (
-              <option value={auxiliary}>{auxiliary}</option>
-            )}
-            {chatOptions.map((option) => (
-              <option key={option.value} value={fallbackRef(option)}>
-                {`${option.model.name || option.model.id} · ${option.provider.name}`}
               </option>
             ))}
           </AppSelect>
@@ -348,6 +312,73 @@ export function ModelDefaultsSettings({
             </option>
           </AppSelect>
         </DefaultsRow>
+        {/* 备用与辅助模型属低频路由配置：默认折叠收起，不挤占第一屏提供方列表。 */}
+        <Collapsible open={routingOpen} onOpenChange={setRoutingOpen}>
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              className="group flex min-h-11 w-full cursor-pointer items-center gap-2 border-0 border-b border-stroke bg-transparent py-2.5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
+            >
+              <span className="shrink-0 text-sm font-medium text-content">
+                {t('providers:settings.routingOptions')}
+              </span>
+              <span className="min-w-0 truncate text-xs text-content-muted">{routingSummary}</span>
+              <ChevronDown
+                size={16}
+                aria-hidden="true"
+                className="ml-auto shrink-0 text-content-muted transition-transform group-data-[state=open]:rotate-180"
+              />
+            </button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <DefaultsRow
+              labelId={`${id}-fallback`}
+              label={t('config:providerWorkbench.fallbackModels')}
+              hint={t('config:providerWorkbench.fallbackModelsHint')}
+            >
+              <div className="flex min-w-0 flex-col gap-2">
+                <span id={`${id}-fallback-1`} className="sr-only">
+                  {t('config:providerWorkbench.fallbackFirst')}
+                </span>
+                {fallbackSelect(0, `${id}-fallback ${id}-fallback-1`)}
+                {/* 第二个备用只有选了第一个之后才有意义：之前不放一个禁用的空下拉。 */}
+                {fallbacks[0] && (
+                  <>
+                    <span id={`${id}-fallback-2`} className="sr-only">
+                      {t('config:providerWorkbench.fallbackSecond')}
+                    </span>
+                    {fallbackSelect(1, `${id}-fallback ${id}-fallback-2`)}
+                  </>
+                )}
+              </div>
+            </DefaultsRow>
+            <DefaultsRow
+              labelId={`${id}-auxiliary`}
+              label={t('config:providerWorkbench.auxiliaryModel')}
+              hint={t('config:providerWorkbench.auxiliaryModelHint')}
+            >
+              <AppSelect
+                aria-labelledby={`${id}-auxiliary`}
+                aria-describedby={`${id}-auxiliary-hint`}
+                className="w-full"
+                disabled={!chatOptions.length || busy || saving}
+                value={auxiliary}
+                onChange={(event) => void saveAuxiliary(event.target.value)}
+              >
+                <option value="">{t('config:providerWorkbench.auxiliaryFollowSession')}</option>
+                {/* 已保存但现在不可用的辅助模型也显示出来，便于用户看见并换掉。 */}
+                {auxiliary && !chatOptions.some((option) => fallbackRef(option) === auxiliary) && (
+                  <option value={auxiliary}>{auxiliary}</option>
+                )}
+                {chatOptions.map((option) => (
+                  <option key={option.value} value={fallbackRef(option)}>
+                    {`${option.model.name || option.model.id} · ${option.provider.name}`}
+                  </option>
+                ))}
+              </AppSelect>
+            </DefaultsRow>
+          </CollapsibleContent>
+        </Collapsible>
       </div>
       {(!canSave || saving) && (
         <p className="mt-2 flex items-center gap-2 text-xs text-content-muted" role="status">
@@ -358,6 +389,6 @@ export function ModelDefaultsSettings({
         </p>
       )}
       {error && <FeatureAlert>{error}</FeatureAlert>}
-    </section>
+    </FeatureSection>
   )
 }

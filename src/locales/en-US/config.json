@@ -672,5 +672,14 @@
   "configPage.modelThinkingLevelsAutoHint": "Left as is, levels come from the model catalog; models it does not list stop at “high”.",
   "providerWorkbench.thinkingUnsupportedByModel": "{level} (not supported by the default model)",
   "updateSettings.installerReadyHint": "Install opens the installer with your system. Follow its steps to finish; Pisper won't quit on its own.",
-  "updateSettings.installVersion": "Install {version}"
+  "updateSettings.installVersion": "Install {version}",
+  "oauth.relogin": "Sign in again",
+  "oauth.lessThanOneHour": "less than 1 hour",
+  "oauth.remainingHours": "about {hours}h",
+  "oauth.remainingDays": "about {days}d",
+  "oauth.remainingDaysHours": "about {days}d {hours}h",
+  "oauth.bannerExpired": "{name} sign-in expired. Sign in again to keep chatting.",
+  "oauth.bannerExpiringSoon": "{name} sign-in expires in {remaining}. Sign in again early to avoid interruptions.",
+  "oauth.remindLater": "Remind me later",
+  "modelOnboarding.signInSubscription": "Sign in to a subscription"
 }

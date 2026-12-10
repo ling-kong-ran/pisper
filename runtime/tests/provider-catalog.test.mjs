@@ -762,3 +762,33 @@ test('thinking levels in settings follow the model and a new model keeps catalog
   assert.match(defaults, /const modelLevels = [\s\S]{0,120}\.thinkingLevels/)
   assert.match(defaults, /thinkingOptions\.map\(/)
 })
+
+test('deleting a configured built-in provider clears credentials, overlay, and disabled state', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-delete-builtin-provider-'))
+  const runtime = new AgentRuntimeService({ cwd: directory, dataDir: directory })
+  t.after(async () => {
+    await runtime.dispose()
+    await rm(directory, { recursive: true, force: true })
+  })
+  await runtime.init()
+
+  await runtime.setProviderConnection('openai', {
+    name: 'OpenAI',
+    api: 'openai-responses',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'sk-openai-builtin-delete',
+  })
+  await runtime.setProviderEnabled('openai', false)
+
+  const before = await runtime.getConfig()
+  assert.equal(before.providers.find((provider) => provider.id === 'openai').configured, true)
+
+  const after = await runtime.deleteProvider('openai')
+  assert.ok(after)
+  const openaiAfter = after.providers.find((provider) => provider.id === 'openai')
+  assert.equal(openaiAfter.configured, false)
+  assert.equal(openaiAfter.enabled, true)
+
+  const authAfter = JSON.parse(await readFile(join(directory, 'auth.json'), 'utf8'))
+  assert.equal(authAfter.openai, undefined)
+})

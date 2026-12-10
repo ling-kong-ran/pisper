@@ -80,8 +80,8 @@ test('resource route groups expose representative static and parameter routes', 
     ],
     [
       'POST',
-      '/api/providers/provider%201/import',
-      '/api/providers/:providerId/import',
+      '/api/providers/provider%201/oauth/start',
+      '/api/providers/:providerId/oauth/start',
       { providerId: 'provider 1' },
     ],
     [

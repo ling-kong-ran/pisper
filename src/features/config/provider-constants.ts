@@ -17,6 +17,7 @@ const BUILT_IN_PROVIDER_API_LABELS: Record<string, string> = {
   'mistral-conversations': 'Mistral Conversations',
   'bedrock-converse-stream': 'Amazon Bedrock Converse',
   'google-vertex': 'Google Vertex AI',
+  'google-interactions': 'Google Interactions',
   'pi-messages': 'Pi Messages',
 }
 
@@ -31,8 +32,11 @@ export const PROVIDER_ICONS: Record<string, LucideIcon> = {
   'openai-codex': Bot,
   anthropic: Brain,
   google: Sparkles,
+  'google-ai-ultra': Sparkles,
+  'github-copilot': Code2,
   deepseek: Code2,
   xai: Zap,
+  meta: Bot,
   openrouter: Network,
   'kimi-coding': Sparkles,
   'zai-coding-cn': Brain,

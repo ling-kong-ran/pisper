@@ -121,13 +121,10 @@ export function ProviderConnectionEditor({
       </fieldset>
       {/* 保存失败是已发生的结果，不是字段校验错误：中性提示（规格 6.1）。 */}
       {error && <FeatureAlert className="mt-2 mb-3">{error}</FeatureAlert>}
-      {children}
-      {/* 保存栏常驻详情底边：无改动时禁用，避免出现/消失造成布局跳动；
-          有改动时吸附在滚动视口底部（纸面底色盖住下面滚过的行），模型很多也不必翻过整张模型表才能保存。 */}
+      {/* 保存栏紧跟连接表单，不再被下方即时生效的模型表隔开。 */}
       <div
         className={cn(
-          'flex flex-wrap items-center justify-end gap-2 border-t border-stroke-soft py-3',
-          dirty && 'sticky bottom-0 z-[1] bg-background',
+          'flex flex-wrap items-center justify-end gap-2 border-t border-stroke-soft py-2.5',
         )}
       >
         {dirty && (
@@ -135,10 +132,17 @@ export function ProviderConnectionEditor({
             {t('config:configPage.unsavedChanges')}
           </span>
         )}
-        <Button type="submit" className="max-[650px]:h-11" disabled={!dirty} loading={saving}>
+        <Button
+          type="submit"
+          size="sm"
+          className="max-[650px]:h-11"
+          disabled={!dirty}
+          loading={saving}
+        >
           {saving ? t('config:configPage.saving') : t('config:configPage.saveChanges')}
         </Button>
       </div>
+      {children}
     </form>
   )
 }

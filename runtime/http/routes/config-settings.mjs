@@ -288,20 +288,6 @@ export const configSettingsRoutes = [
   },
   {
     method: 'GET',
-    path: '/api/providers/discovery',
-    async handler({ runtime, json }) {
-      json(200, await runtime.getProviderDiscovery())
-    },
-  },
-  {
-    method: 'POST',
-    path: '/api/providers/:providerId/import',
-    async handler({ runtime, params, json }) {
-      json(200, await runtime.importDiscoveredProvider(params.providerId))
-    },
-  },
-  {
-    method: 'GET',
     path: '/api/visual/models',
     async handler({ runtime, json }) {
       json(200, await runtime.getVisualModelStatus())
@@ -414,16 +400,51 @@ export const configSettingsRoutes = [
   },
   {
     method: 'POST',
-    path: '/api/providers/import-local',
+    path: '/api/providers/:providerId/models/batch',
+    async handler({ runtime, params, body, json }) {
+      json(201, await runtime.addProviderModels(params.providerId, (await body()).models))
+    },
+  },
+  {
+    method: 'GET',
+    path: '/api/providers/oauth/providers',
     async handler({ runtime, json }) {
-      json(200, await runtime.importLocalProviders())
+      json(200, { providers: await runtime.listOAuthProviders() })
     },
   },
   {
     method: 'POST',
-    path: '/api/providers/:providerId/models/batch',
+    path: '/api/providers/:providerId/oauth/start',
+    async handler({ runtime, params, json }) {
+      json(200, await runtime.startProviderOAuth(params.providerId))
+    },
+  },
+  {
+    method: 'GET',
+    path: '/api/providers/oauth/sessions/:loginId',
+    handler({ runtime, params, json }) {
+      json(200, runtime.getProviderOAuthSession(params.loginId))
+    },
+  },
+  {
+    method: 'POST',
+    path: '/api/providers/oauth/sessions/:loginId/prompt',
     async handler({ runtime, params, body, json }) {
-      json(201, await runtime.addProviderModels(params.providerId, (await body()).models))
+      json(200, runtime.submitProviderOAuthPrompt(params.loginId, await body()))
+    },
+  },
+  {
+    method: 'POST',
+    path: '/api/providers/oauth/sessions/:loginId/cancel',
+    handler({ runtime, params, json }) {
+      json(200, runtime.cancelProviderOAuth(params.loginId))
+    },
+  },
+  {
+    method: 'DELETE',
+    path: '/api/providers/:providerId/oauth',
+    async handler({ runtime, params, json }) {
+      json(200, await runtime.logoutProviderOAuth(params.providerId))
     },
   },
   {

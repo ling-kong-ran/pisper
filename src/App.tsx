@@ -746,10 +746,9 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
     setConfigSection('models')
   }, [dismissModelOnboarding, primaryActions, setConfigSection])
 
-  const openImportableSettingsFromOnboarding = useCallback(() => {
+  const openSubscriptionSettingsFromOnboarding = useCallback(() => {
     dismissModelOnboarding()
-    // 导入页保持连接管理区展开；无需经过新建连接向导。
-    routerNavigate('/config/models?import=1')
+    routerNavigate('/config/models?oauth=1')
     setQuery('')
   }, [dismissModelOnboarding, routerNavigate])
 
@@ -1338,7 +1337,7 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
               <ModelOnboardingDialog
                 open
                 onDismiss={dismissModelOnboarding}
-                onOpenImport={openImportableSettingsFromOnboarding}
+                onOpenSubscription={openSubscriptionSettingsFromOnboarding}
                 onOpenSettings={openModelSettingsFromOnboarding}
               />
             )}

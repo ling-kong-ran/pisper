@@ -2,7 +2,7 @@
 // 各尺寸保持居中；内容过高时允许滚动，并避开屏幕边缘的系统安全区。
 // 方向 A（规格 6.1、6.4，A6 第 4 批）：r-lg 实心弹层、与其他对话框同一层遮罩；两步说明是细线分隔的编号行，
 // 不是两张带底色的小卡片；眉题用次要灰，强调色只留给主操作。
-import { ArrowRight, Download, KeyRound, Server, X } from 'lucide-react'
+import { ArrowRight, KeyRound, Server, X } from 'lucide-react'
 import { useI18n } from '@/app/use-i18n'
 import { BrandLogo } from '@/components/BrandLogo'
 import { Button } from '@/components/ui/button'
@@ -18,14 +18,14 @@ import {
 type ModelOnboardingDialogProps = {
   open: boolean
   onDismiss: () => void
-  onOpenImport: () => void
+  onOpenSubscription: () => void
   onOpenSettings: () => void
 }
 
 export function ModelOnboardingDialog({
   open,
   onDismiss,
-  onOpenImport,
+  onOpenSubscription,
   onOpenSettings,
 }: ModelOnboardingDialogProps) {
   const { t } = useI18n()
@@ -110,10 +110,10 @@ export function ModelOnboardingDialog({
             type="button"
             variant="secondary"
             className="w-full max-[650px]:h-11"
-            onClick={onOpenImport}
+            onClick={onOpenSubscription}
           >
-            <Download />
-            {t('config:modelOnboarding.findExisting')}
+            <KeyRound />
+            {t('config:modelOnboarding.signInSubscription')}
           </Button>
         </div>
 
