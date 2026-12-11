@@ -33,6 +33,7 @@ const SCRIPT_COMPONENTS = new Map([
   ['scripts/search-tool-resources.json', ['desktop', 'runtime']],
   ['scripts/stage-search-tools.mjs', ['desktop', 'runtime']],
   ['scripts/stage-runtime-closure.mjs', ['desktop', 'runtime']],
+  ['scripts/trace-runtime-files.mjs', ['desktop', 'runtime']],
   ['scripts/smoke-sea.mjs', ['desktop', 'runtime']],
   ['scripts/smoke-tauri-dev.mjs', ['desktop']],
   ['scripts/stage-tauri-artifacts.mjs', ['desktop']],
