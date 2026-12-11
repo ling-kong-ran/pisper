@@ -673,8 +673,10 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         this.botSessionEvent(sessionId, event, data)
       },
     })
-    // ask_user 的待回答问题：事件同时推给本轮运行流与看板事件流（后台运行的提问也进“需要你”）。
+    // ask_user / bot_ask 的待回答问题：事件同时推给本轮运行流与看板事件流；
+    // bot_ask 持久提问写入磁盘，空闲释放运行时或重启后仍可回答。
     this.questions = new SessionQuestionService({
+      path: dataDir ? join(dataDir, 'pisper-pending-questions.json') : '',
       onEvent: (sessionId, event, data) => {
         this.boardEvents?.touch(sessionId)
         this.botSessionEvent(sessionId, event, data)
@@ -1169,6 +1171,9 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       await attempt('bots', () => this.bots.init(), { files: ['pisper-bots.json'] })
     if (features.bots)
       await attempt('rooms', () => this.rooms.init(), { files: ['pisper-rooms.json'] })
+    await attempt('pendingQuestions', () => this.restorePendingQuestions(), {
+      files: ['pisper-pending-questions.json'],
+    })
     await attempt('sideChats', () => this.sideChats.sweep())
     void this.sessionTrash.sweep().catch(() => console.warn('Session trash cleanup will retry.'))
     this.startSessionRuntimeSweeper()

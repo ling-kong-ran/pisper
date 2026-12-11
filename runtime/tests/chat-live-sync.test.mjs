@@ -22,6 +22,7 @@ test('a locally owned SSE stream blocks live snapshot polling', () => {
 test('sessions without a local SSE owner poll only when live recovery data is needed', () => {
   assert.equal(shouldPollLiveSession({ recovering: true }), true)
   assert.equal(shouldPollLiveSession({ approvals: [{ id: 'approval-1' }] }), true)
+  assert.equal(shouldPollLiveSession({ questions: [{ id: 'q_12345678' }] }), true)
   assert.equal(shouldPollLiveSession({ agents: [{ id: 'agent-1', status: 'queued' }] }), true)
   assert.equal(shouldPollLiveSession({ agents: [{ id: 'agent-1', status: 'completed' }] }), false)
   assert.equal(shouldPollLiveSession({}), false)
@@ -48,6 +49,7 @@ test('an idle conversation that only waits on approvals or background work polls
   assert.equal(liveSessionPollEvery({ streaming: true }), 1)
   assert.equal(liveSessionPollEvery({ recovering: true, approvals: [{ id: 'a' }] }), 1)
   assert.equal(liveSessionPollEvery({ approvals: [{ id: 'a' }] }), IDLE_LIVE_POLL_EVERY)
+  assert.equal(liveSessionPollEvery({ questions: [{ id: 'q_12345678' }] }), IDLE_LIVE_POLL_EVERY)
   assert.equal(
     liveSessionPollEvery({ agents: [{ id: 'agent-1', status: 'running' }] }),
     IDLE_LIVE_POLL_EVERY,

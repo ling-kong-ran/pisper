@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { ASK_USER_TOOL_NAME, createAskUserTool } from '../tools/app/ask-user.mjs'
 import {
@@ -168,7 +171,62 @@ test('question service resolves once, emits events and keeps a conflict record',
     ['s1', 'question_resolved', 'answered'],
   ])
   assert.equal(service.answer('s1', 'q_unknown-question', { skip: true }).found, false)
-  service.dispose()
+  await service.dispose()
+})
+
+test('persistent questions survive runtime release and restarts until answered or deleted', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pisper-persistent-questions-'))
+  t.after(() => rm(dir, { recursive: true, force: true }).catch(() => {}))
+  const filePath = join(dir, 'pisper-pending-questions.json')
+  const questions = normalizeQuestions(QUESTIONS.slice(0, 1))
+
+  const first = new SessionQuestionService({ path: filePath })
+  const blocking = first.request({ sessionId: 's1', toolCallId: 'ask-1', questions })
+  const persistent = first.request({
+    sessionId: 's1',
+    toolCallId: 'bot_ask_1',
+    questions,
+    persistent: true,
+    meta: { target: { kind: 'bot', botId: 'bot_1' } },
+  })
+  const [persistedEntry] = first.getPending('s1').filter((item) => item.toolCallId === 'bot_ask_1')
+  assert.ok(persistedEntry)
+  // getPending 不暴露内部持久化字段。
+  assert.equal('persistent' in persistedEntry, false)
+  assert.equal('meta' in persistedEntry, false)
+
+  // 释放空闲运行时或停止当前轮只取消非持久提问，不取消持久提问。
+  assert.equal(first.cancelSession('s1', 'Session was closed.', { includePersistent: false }), 1)
+  assert.equal((await blocking).outcome, 'cancelled')
+  assert.equal(first.getPending('s1').length, 1)
+  assert.equal(first.getPending('s1')[0].id, persistedEntry.id)
+
+  // 进程退出只清内存、保留磁盘快照；重启后可恢复并继续投递回答。
+  await first.dispose()
+  assert.deepEqual(first.getPending('s1'), [])
+  void persistent
+
+  const second = new SessionQuestionService({ path: filePath })
+  const restored = await second.init({
+    accept: (entry) => entry.meta?.target?.botId === 'bot_1',
+  })
+  assert.equal(restored.length, 1)
+  assert.equal(restored[0].id, persistedEntry.id)
+  assert.equal(second.getPending('s1').length, 1)
+
+  const answered = second.answer('s1', persistedEntry.id, { answers: [{ selected: ['OAuth'] }] })
+  assert.equal(answered.found, true)
+  assert.equal(answered.alreadyResolved, false)
+  assert.deepEqual(await restored[0].promise, {
+    outcome: 'answered',
+    answers: [{ selected: ['OAuth'] }],
+  })
+  await second.dispose()
+
+  // 已回答的持久提问从磁盘移除，再次重启不会复活。
+  const third = new SessionQuestionService({ path: filePath })
+  assert.deepEqual(await third.init(), [])
+  await third.dispose()
 })
 
 test('stopping the run or the session cancels pending questions; skip is reported', async () => {

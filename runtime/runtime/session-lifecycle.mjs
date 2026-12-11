@@ -274,7 +274,10 @@ export class SessionLifecycle {
     this.pendingSessions.delete(id)
     this.liveSessions.delete(id)
     this.getPermissions().resolveSession(id, false, APPROVAL_SETTLED.runtimeReleased)
-    this.getQuestions()?.cancelSession(id, QUESTION_CANCELLED.runtimeReleased)
+    // 非阻塞持久提问（如 bot_ask）回答后会按需重载会话，不能随空闲释放或重建运行时被取消。
+    this.getQuestions()?.cancelSession(id, QUESTION_CANCELLED.runtimeReleased, {
+      includePersistent: false,
+    })
     this.syncStoredSessionSnapshot(id, value)
     try {
       value.session.dispose()
@@ -1580,8 +1583,11 @@ export class SessionLifecycle {
       this.getMultiAgents().abortParent(id)
       this.getPermissions().resolveSession(id, false, APPROVAL_SETTLED.stopped)
     }
-    // 停止运行即取消问题（规格 8.4）：代理拿到 cancelled，不会把沉默当成回答。
-    this.getQuestions()?.cancelSession(id, QUESTION_CANCELLED.stopped)
+    // 停止运行即取消本轮阻塞提问（规格 8.4）：代理拿到 cancelled，不会把沉默当成回答；
+    // bot_ask 等非阻塞持久提问不绑在这一轮上，继续保留等用户回答。
+    this.getQuestions()?.cancelSession(id, QUESTION_CANCELLED.stopped, {
+      includePersistent: false,
+    })
     if (live) {
       const finishedAt = new Date().toISOString()
       live.streaming = false

@@ -5,6 +5,7 @@
 // “读到第几条”送达后才前移：插队排进了，或新的一轮真正开始了。
 import { randomUUID } from 'node:crypto'
 import { isPisperError, pisperError } from '../../shared/errors.mjs'
+import { QUESTION_CANCELLED } from '../prompts/sessions.mjs'
 import {
   roomAttachmentsNote,
   roomBriefInstruction,
@@ -319,12 +320,17 @@ export const roomMethods = {
 
   async deleteRoom(id) {
     this.requireRoom(id)
-    for (const { sessionId } of this.rooms.sessionsOfRoom(id))
+    const seatSessions = this.rooms.sessionsOfRoom(id)
+    for (const { sessionId } of seatSessions)
       if (this.sessionRunIsActive?.(sessionId) || this.startingRuns?.has(sessionId))
         throw pisperError('busy', 'room', 'a bot is still working in it; stop it first')
     // 群里上传、别处没用到的附件跟着群一起删掉。
     const refs = (await this.rooms.peekMessages(id)).flatMap((message) => message.attachments || [])
     const removed = await this.rooms.remove(id)
+    if (removed) {
+      for (const { sessionId } of seatSessions)
+        this.questions?.cancelSession?.(sessionId, QUESTION_CANCELLED.deleted)
+    }
     await this.releaseRoomAttachments(refs).catch(() => {})
     return removed
   },

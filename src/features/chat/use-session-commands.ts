@@ -1,5 +1,5 @@
 // 会话级命令：重命名/删除/清空等操作的确认与执行。
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/app/use-i18n'
 import type { Notify } from '@/app/route-context'
 import type { ConfirmDialogOptions, PromptDialogOptions } from '@/hooks/useAppDialog'
@@ -43,6 +43,15 @@ export function useSessionCommands({
 }: SessionCommandOptions) {
   const { t, language } = useI18n()
   const [workspaceSession, setWorkspaceSession] = useState<SessionSummary | null>(null)
+  const questionFollowupTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
+
+  useEffect(() => {
+    const timers = questionFollowupTimersRef.current
+    return () => {
+      for (const timer of timers) globalThis.clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
 
   const markRuntimeSelectionChanged = useCallback(
     (id: string) => {
@@ -527,8 +536,20 @@ export function useSessionCommands({
       try {
         await chatApi.answerQuestion(sessionId, questionId, body)
         removeQuestion()
+        // bot_ask 等非阻塞提问回答后由 Runtime 异步开启新一轮：不传 force，避免打断 ask_user 的本地 SSE 流；
+        // 若首次同步时尚未进入运行态，短延迟后再补同步一次，让新一轮流式回复及时接管界面。
+        void syncLiveSession(sessionId).catch(() => undefined)
+        if (!sessionStatesRef.current[sessionId]?.streaming) {
+          const timer = globalThis.setTimeout(() => {
+            questionFollowupTimersRef.current.delete(timer)
+            if (!sessionStatesRef.current[sessionId]?.streaming) {
+              void syncLiveSession(sessionId).catch(() => undefined)
+            }
+          }, 350)
+          questionFollowupTimersRef.current.add(timer)
+        }
       } catch (error) {
-        await syncLiveSession(sessionId, { force: true })
+        await syncLiveSession(sessionId, { force: true }).catch(() => undefined)
         if (error instanceof ApiError && (error.status === 404 || error.status === 409)) {
           removeQuestion()
           notify(t('board:question.closed'), 'info')
@@ -537,7 +558,7 @@ export function useSessionCommands({
         throw error
       }
     },
-    [notify, syncLiveSession, t, updateSessionState],
+    [notify, sessionStatesRef, syncLiveSession, t, updateSessionState],
   )
 
   // 同一文件夹里别的会话留的言：“现在处理”在后台开一轮交给这个会话，随后转入实时同步；

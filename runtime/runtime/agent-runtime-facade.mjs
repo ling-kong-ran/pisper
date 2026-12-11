@@ -37,6 +37,7 @@ import {
 import { botTurnTrigger, requestBotText } from './bot-decisions.mjs'
 import { botConversationApprovalRefusal } from './tool-activation.mjs'
 import { normalizeQuestions } from '../services/session-question-service.mjs'
+import { QUESTION_CANCELLED } from '../prompts/sessions.mjs'
 import { botSettingsPatch, botSettingsSummary } from '../services/bots/bot-model.mjs'
 import {
   botAnswerText,
@@ -1918,24 +1919,18 @@ export class AgentRuntimeFacade {
       ask: async ({ questions }) => {
         const { bot } = context()
         const normalized = normalizeQuestions(questions)
-        // 不等回答：卡片挂在对话上，回答作为下一条消息说进来（对话在说话时插进去）。
-        void this.questions
-          .request({ sessionId, toolCallId: `bot_ask_${randomUUID()}`, questions: normalized })
-          .then((result) =>
-            result?.outcome === 'cancelled'
-              ? null
-              : this.roomSeatOf?.(sessionId)
-                ? // 在群里问的：回答送回这个席位，不送进它的长期对话。
-                  this.deliverSeatNote(sessionId, botAnswerText(normalized, result), {
-                    kind: 'answer',
-                    trust: 'user',
-                  })
-                : this.messageBot(bot.id, {
-                    text: botAnswerText(normalized, result),
-                    source: { kind: 'answer' },
-                  }),
-          )
-          .catch(() => console.warn('[bots] Could not return the answer to the bot conversation.'))
+        const target = this.roomSeatOf?.(sessionId)
+          ? { kind: 'roomSeat' }
+          : { kind: 'bot', botId: bot.id }
+        // 不等回答：卡片挂在对话上并持久化，不随 5 分钟空闲释放或重启失效；回答作为下一条消息说进来。
+        const pending = this.questions.request({
+          sessionId,
+          toolCallId: `bot_ask_${randomUUID()}`,
+          questions: normalized,
+          persistent: true,
+          meta: { target },
+        })
+        this.attachBotQuestionDelivery(sessionId, target, normalized, pending)
         return {
           type: 'ask',
           text: 'The question card is now shown to the user. End your turn here; their answer will arrive as the next message.',
@@ -2663,9 +2658,54 @@ export class AgentRuntimeFacade {
     return this.botSkills.remove(this.requireBot(botId).id, name)
   }
 
+  // 把 bot_ask 的回答投递回对应 Bot 对话或群席位；供新建提问与重启恢复共用。
+  attachBotQuestionDelivery(sessionId, target, questions, promise) {
+    void promise
+      .then((result) => {
+        if (!result || result.outcome === 'cancelled') return null
+        const text = botAnswerText(questions, result)
+        return target?.kind === 'roomSeat' || this.roomSeatOf?.(sessionId)
+          ? // 在群里问的：回答送回这个席位，不送进它的长期对话。
+            this.deliverSeatNote(sessionId, text, {
+              kind: 'answer',
+              trust: 'user',
+            })
+          : this.messageBot(target?.botId, {
+              text,
+              source: { kind: 'answer' },
+            })
+      })
+      .catch(() => console.warn('[bots] Could not return the answer to the bot conversation.'))
+  }
+
+  // 启动时恢复持久化在磁盘上的 bot_ask 提问，并重新挂接回答投递。
+  async restorePendingQuestions() {
+    if (!this.questions?.init) return []
+    const restored = await this.questions.init({
+      accept: (entry) => {
+        const target = entry.meta?.target
+        if (target?.kind === 'roomSeat') return Boolean(this.roomSeatOf?.(entry.sessionId))
+        if (target?.kind === 'bot') return Boolean(this.bots?.get?.(target.botId))
+        return false
+      },
+    })
+    for (const entry of restored) {
+      this.attachBotQuestionDelivery(
+        entry.sessionId,
+        entry.meta?.target,
+        entry.questions,
+        entry.promise,
+      )
+    }
+    return restored
+  }
+
   // 删除 Bot 时一并删掉指向它的定时任务（README「Bot」）。它的会话留着，变成一个普通会话。
   async deleteBot(id) {
+    const existing = this.bots.get(id)
     const removed = await this.bots.remove(id)
+    if (removed && existing?.threadSessionId)
+      this.questions?.cancelSession?.(existing.threadSessionId, QUESTION_CANCELLED.deleted)
     if (removed) await this.schedules?.deleteForBot?.(id)
     // 它自己的记忆一并删掉（会话留着，变成普通会话）。
     if (removed) await this.botMemory?.removeBot(id)
@@ -3266,7 +3306,7 @@ export class AgentRuntimeFacade {
     this.desktopComputer.dispose()
     this.mobileOperations.dispose()
     this.permissions.dispose()
-    this.questions?.dispose()
+    await this.questions?.dispose()
     await this.sessionQueue?.dispose()
     await this.disposeSessions()
     await this.sandbox?.close?.()

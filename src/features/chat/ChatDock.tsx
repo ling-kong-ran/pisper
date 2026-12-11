@@ -218,7 +218,8 @@ function SessionPanel({ sessionId, panelId, shortcutEnabled, onFocusCapture }: S
         questionId: string,
         body: { answers: { selected: string[]; other?: string }[] } | { skip: true },
       ) => {
-        await context?.answerQuestion(sessionId, questionId, body)
+        if (!context) throw new Error('Chat context is unavailable.')
+        await context.answerQuestion(sessionId, questionId, body)
       },
       onWorkspace: () => {
         if (session) void context?.selectSessionWorkspace(session)

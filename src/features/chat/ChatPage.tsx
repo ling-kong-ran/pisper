@@ -571,6 +571,7 @@ export function ChatPage({
       sessionCommands.switchSessionExecutionMode,
       sessionCommands.switchSessionRunMode,
       sessionCommands.resolveToolApproval,
+      sessionCommands.answerQuestion,
       sessionCommands.deliverSessionMessages,
       sessionCommands.dismissSessionMessages,
       sessionCommands.selectSessionWorkspace,

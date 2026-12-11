@@ -3,7 +3,7 @@
 // 每个问题都可以点“其他…”写文字（≤2000）。焦点在卡片里时数字键 1–6 选当前问题（第一个还没答的）的选项，↵ 提交。
 // 有审批同时在等时，审批卡先处理（一屏只突出一张），这里只留一行“还有 N 个问题等你回答”。
 // 回答失败（网络、输入不合法）时把提示写在卡片里，答案留着可以再提交；问题已经结束时由上层移除卡片。
-import { useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, MessageCircleQuestion } from 'lucide-react'
 import { useI18n } from '@/app/use-i18n'
 import { Button } from '@/components/ui/button'
@@ -35,6 +35,13 @@ export function QuestionCard({ question, more, collapsed, onAnswer }: QuestionCa
   const [otherOpen, setOtherOpen] = useState<boolean[]>(() => question.questions.map(() => false))
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(
+    () => () => {
+      mountedRef.current = false
+    },
+    [],
+  )
   const single = question.questions.length === 1 && !question.questions[0].multiSelect
   const complete = answersComplete(question, answers)
 
@@ -56,8 +63,10 @@ export function QuestionCard({ question, more, collapsed, onAnswer }: QuestionCa
     try {
       await onAnswer(question.id, body)
     } catch {
-      setError(t('board:question.failed'))
-      setPending(false)
+      if (mountedRef.current) setError(t('board:question.failed'))
+    } finally {
+      // 卡片如果仍挂载（例如上下文瞬时缺失或快照竞态），必须恢复可交互，不能永久卡死在禁用态。
+      if (mountedRef.current) setPending(false)
     }
   }
   const finalAnswers = (list: QuestionAnswer[]) =>

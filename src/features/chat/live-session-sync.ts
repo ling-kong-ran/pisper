@@ -12,14 +12,18 @@ export function hasActiveSessionAgents(state: Partial<SessionState> | undefined)
 }
 
 // 是否还需要轮询实时状态：本地已持有流（localStreamOwned）时不轮询；
-// 否则在 恢复中/流式中/有待审批/有活跃 agent 时轮询补数据。
+// 否则在 恢复中/流式中/有待审批/有待回答提问/有活跃 agent 时轮询补数据。
 export function shouldPollLiveSession(
   state: Partial<SessionState> | undefined,
   { localStreamOwned = false }: { localStreamOwned?: boolean } = {},
 ) {
   if (!state || localStreamOwned) return false
   return Boolean(
-    state.recovering || state.streaming || state.approvals?.length || hasActiveSessionAgents(state),
+    state.recovering ||
+    state.streaming ||
+    state.approvals?.length ||
+    state.questions?.length ||
+    hasActiveSessionAgents(state),
   )
 }
 

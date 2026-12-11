@@ -173,4 +173,90 @@ test('answering an ended question removes the card instead of failing forever', 
     answer.slice(0, answer.indexOf('\n  )\n')),
     /error\.status === 404 \|\| error\.status === 409\)\) \{\s*removeQuestion\(\)\s*notify\(t\('board:question\.closed'\), 'info'\)\s*return/,
   )
+  const card = await readFile(
+    new URL('../../src/features/chat/QuestionCard.tsx', import.meta.url),
+    'utf8',
+  )
+  assert.match(card, /finally\s*\{[\s\S]*?setPending\(false\)/)
+})
+
+// bot_ask 提问卡片不等回答；超过 5 分钟闲置回收或重启后点击回答，仍应把答案送回 Bot 对话，
+// 只有删除会话时才取消并清理磁盘上的待回答问题。
+test('bot_ask questions survive idle runtime eviction and restart, and clear on session delete', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-bot-question-persist-'))
+  t.after(() => rm(directory, { recursive: true, force: true }).catch(() => {}))
+  const bot = { id: 'bot_aaaaaaaaaaaa', name: '小橙', threadSessionId: 'bot-conv-1', enabled: true }
+  const runtime = new AgentRuntimeService({ cwd: directory, dataDir: directory })
+  runtime.listStoredSessions = async () => []
+  runtime.bots = { list: () => [bot], get: (id) => (id === bot.id ? bot : null) }
+  runtime.botForSession = (id) => (id === bot.threadSessionId ? bot : null)
+  const delivered = []
+  runtime.messageBot = async (botId, payload) => {
+    delivered.push([botId, payload])
+    return { sessionId: bot.threadSessionId, status: 'started' }
+  }
+  const fakeValue = {
+    cwd: directory,
+    name: '小橙',
+    conversationOnly: true,
+    lastAccessedAt: 1,
+    session: {
+      sessionId: bot.threadSessionId,
+      isStreaming: false,
+      model: { provider: 'openai', id: 'gpt-5.4' },
+      messages: [],
+      abort: async () => {},
+      clearQueue: () => {},
+      setActiveToolsByName: () => {},
+      dispose: () => {},
+    },
+  }
+  runtime.sessions.set(bot.threadSessionId, fakeValue)
+
+  await runtime.botConversationRuntime(bot.threadSessionId).ask({
+    questions: [{ question: '要建哪些提醒？', options: ['两个都建', '都不建'] }],
+  })
+  const [asked] = runtime.questions.getPending(bot.threadSessionId)
+  assert.ok(asked)
+
+  // 模拟超过 5 分钟空闲回收：会话运行时被释放，但持久提问仍保留在 /live 里。
+  assert.equal(runtime.evictIdleSessionRuntimes('', 10 * 60_000), 1)
+  assert.equal(runtime.sessions.has(bot.threadSessionId), false)
+  const liveAfterEvict = await runtime.getSessionLive(bot.threadSessionId)
+  assert.equal(liveAfterEvict.questions.length, 1)
+  assert.equal(liveAfterEvict.questions[0].id, asked.id)
+
+  // 模拟进程重启：新 Runtime 恢复磁盘上的提问并重新挂接投递。
+  await runtime.questions.dispose()
+  const restarted = new AgentRuntimeService({ cwd: directory, dataDir: directory })
+  restarted.listStoredSessions = async () => []
+  restarted.bots = { list: () => [bot], get: (id) => (id === bot.id ? bot : null) }
+  restarted.botForSession = (id) => (id === bot.threadSessionId ? bot : null)
+  restarted.messageBot = async (botId, payload) => {
+    delivered.push([botId, payload])
+    return { sessionId: bot.threadSessionId, status: 'started' }
+  }
+  const restored = await restarted.restorePendingQuestions()
+  assert.equal(restored.length, 1)
+  assert.equal(restored[0].id, asked.id)
+
+  const response = restarted.answerSessionQuestion(bot.threadSessionId, asked.id, {
+    answers: [{ selected: ['两个都建'] }],
+  })
+  assert.equal(response.found, true)
+  assert.equal(response.alreadyResolved, false)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(delivered, [
+    [bot.id, { text: '要建哪些提醒？ → 两个都建', source: { kind: 'answer' } }],
+  ])
+
+  // 删除会话时必须取消并清理该会话的持久提问。
+  restarted.sessions.set(bot.threadSessionId, { ...fakeValue, lastAccessedAt: Date.now() })
+  await restarted.botConversationRuntime(bot.threadSessionId).ask({
+    questions: [{ question: '删除后应清空？', options: ['是', '否'] }],
+  })
+  assert.equal(restarted.questions.getPending(bot.threadSessionId).length, 1)
+  await restarted.deleteSession(bot.threadSessionId)
+  assert.deepEqual(restarted.questions.getPending(bot.threadSessionId), [])
+  await restarted.questions.dispose()
 })

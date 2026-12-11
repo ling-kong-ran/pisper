@@ -3,6 +3,7 @@
 // 按会话挂载的事件发射器，以及给看板事件流的观察者（不依赖本轮是否挂着发射器）。
 // 问题没有超时（与会话审批的产品语义一致：没人回答就一直等）；完全访问模式同样会问，问题不是权限。
 import { randomUUID } from 'node:crypto'
+import { readJson, writeJsonAtomic } from '../storage/json-file.mjs'
 
 export const QUESTION_LIMITS = Object.freeze({
   questions: 4,
@@ -142,12 +143,91 @@ export function isQuestionId(value) {
 }
 
 export class SessionQuestionService {
-  constructor({ onEvent } = {}) {
+  constructor({ path = '', onEvent } = {}) {
+    this.path = path ? String(path) : ''
     this.pending = new Map()
     this.resolved = new Map()
     this.emitters = new Map()
+    this.writeChain = Promise.resolve()
     // 看板事件流观察者：后台运行（没有挂前端流）的提问也要进“需要你”。
     this.onEvent = typeof onEvent === 'function' ? onEvent : null
+  }
+
+  // 只持久化不依赖常驻运行时的提问（如 bot_ask），重启后可恢复并继续投递回答。
+  snapshotPersistent() {
+    return [...this.pending.values()]
+      .filter((question) => question.persistent)
+      .map(({ id, sessionId, toolCallId, questions, createdAt, meta }) => ({
+        id,
+        sessionId,
+        toolCallId,
+        questions,
+        createdAt,
+        ...(meta ? { meta } : {}),
+      }))
+  }
+
+  // 同步抓取当前快照再入写队列：确保进程退出清理内存时不会覆盖已排队的落盘快照。
+  schedulePersist() {
+    if (!this.path) return this.writeChain
+    const payload = { version: 1, items: this.snapshotPersistent() }
+    this.writeChain = this.writeChain
+      .catch(() => {})
+      .then(() => writeJsonAtomic(this.path, payload))
+      .catch(() => {})
+    return this.writeChain
+  }
+
+  // 启动时恢复上次进程尚未回答的持久提问；损坏或所属目标已删的条目会被清理并回写磁盘。
+  async init({ accept } = {}) {
+    if (!this.path) return []
+    const stored = await readJson(this.path, null)
+    const items = Array.isArray(stored?.items) ? stored.items : []
+    const restored = []
+    let dirty = false
+    for (const raw of items) {
+      const item = record(raw)
+      const id = typeof item.id === 'string' ? item.id : ''
+      const sessionId = typeof item.sessionId === 'string' ? item.sessionId.trim() : ''
+      if (!isQuestionId(id) || !sessionId || this.pending.has(id)) {
+        dirty = true
+        continue
+      }
+      let questions
+      try {
+        questions = normalizeQuestions(item.questions)
+      } catch {
+        dirty = true
+        continue
+      }
+      const meta =
+        item.meta && typeof item.meta === 'object' && !Array.isArray(item.meta) ? item.meta : null
+      const entry = {
+        id,
+        sessionId,
+        toolCallId: typeof item.toolCallId === 'string' ? item.toolCallId : '',
+        questions,
+        createdAt:
+          typeof item.createdAt === 'string' && item.createdAt
+            ? item.createdAt
+            : new Date().toISOString(),
+        meta,
+      }
+      if (typeof accept === 'function' && !accept(entry)) {
+        dirty = true
+        continue
+      }
+      const promise = this.request({
+        ...entry,
+        questionId: entry.id,
+        persistent: true,
+        persist: false,
+        emitRequest: false,
+      })
+      restored.push({ ...entry, promise })
+    }
+    if (dirty) await this.schedulePersist()
+    return restored
   }
 
   attachEmitter(sessionId, emit) {
@@ -183,11 +263,28 @@ export class SessionQuestionService {
 
   /**
    * 登记一组问题并等待结果。questions 必须已经过 normalizeQuestions。
+   * persistent=true 表示非阻塞提问（如 bot_ask）：不随空闲运行时释放或重启失效，并持久化到磁盘。
    * @returns {Promise<{ outcome: 'answered', answers: Array<{ selected: string[], other?: string }> } | { outcome: 'skipped' } | { outcome: 'cancelled', reason: string }>}
    */
-  request({ sessionId, toolCallId = '', questions, signal }) {
-    const questionId = `q_${randomUUID()}`
-    const createdAt = new Date().toISOString()
+  request({
+    sessionId,
+    toolCallId = '',
+    questions,
+    signal,
+    persistent = false,
+    meta = null,
+    questionId: requestedId = '',
+    createdAt: requestedCreatedAt = '',
+    persist = true,
+    emitRequest = true,
+  }) {
+    const questionId = isQuestionId(requestedId) ? requestedId : `q_${randomUUID()}`
+    const createdAt =
+      typeof requestedCreatedAt === 'string' && requestedCreatedAt
+        ? requestedCreatedAt
+        : new Date().toISOString()
+    const isPersistent = Boolean(persistent)
+    const storedMeta = meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : null
     const publicQuestion = {
       id: questionId,
       questionId,
@@ -203,6 +300,7 @@ export class SessionQuestionService {
         settled = true
         signal?.removeEventListener('abort', abort)
         this.pending.delete(questionId)
+        if (isPersistent) this.schedulePersist()
         const resolution = {
           id: questionId,
           questionId,
@@ -221,8 +319,14 @@ export class SessionQuestionService {
         return
       }
       signal?.addEventListener('abort', abort, { once: true })
-      this.pending.set(questionId, { ...publicQuestion, settle })
-      this.emit(sessionId, 'question_request', publicQuestion)
+      this.pending.set(questionId, {
+        ...publicQuestion,
+        persistent: isPersistent,
+        meta: storedMeta,
+        settle,
+      })
+      if (isPersistent && persist) this.schedulePersist()
+      if (emitRequest) this.emit(sessionId, 'question_request', publicQuestion)
     })
   }
 
@@ -246,11 +350,13 @@ export class SessionQuestionService {
     return { found: false, alreadyResolved: false, id: questionId, questionId, sessionId }
   }
 
-  // 停止运行、释放或删除会话：取消该会话全部待回答的问题。
-  cancelSession(sessionId, reason = 'Run stopped.') {
+  // 停止运行、释放或删除会话：默认取消该会话全部待回答的问题；
+  // 释放空闲运行时或仅停止当前轮时传 includePersistent: false，保留 bot_ask 这类持久提问。
+  cancelSession(sessionId, reason = 'Run stopped.', { includePersistent = true } = {}) {
     let count = 0
     for (const question of [...this.pending.values()]) {
       if (question.sessionId !== sessionId) continue
+      if (!includePersistent && question.persistent) continue
       question.settle({ outcome: 'cancelled', reason })
       count += 1
     }
@@ -260,14 +366,21 @@ export class SessionQuestionService {
   getPending(sessionId) {
     return [...this.pending.values()]
       .filter((question) => question.sessionId === sessionId)
-      .map(({ settle: _settle, ...question }) => question)
+      .map(({ settle: _settle, persistent: _persistent, meta: _meta, ...question }) => question)
   }
 
-  dispose() {
-    for (const question of [...this.pending.values()])
+  async dispose() {
+    for (const question of [...this.pending.values()]) {
+      if (question.persistent) {
+        // 进程退出时只清内存，不删磁盘上的持久提问，重启后恢复继续等待用户回答。
+        this.pending.delete(question.id)
+        continue
+      }
       question.settle({ outcome: 'cancelled', reason: 'App is closing.' })
+    }
     this.emitters.clear()
     this.resolved.clear()
+    await this.writeChain.catch(() => {})
   }
 }
 
