@@ -6,7 +6,7 @@
 
 开始改动前必须：
 
-1. 打开 `package.json`、相关 `Cargo.toml` 和目标目录，确认路径、命令与测试入口真实存在。
+1. 用到的路径、命令和测试入口以 `package.json`、相关 `Cargo.toml` 和实际目录为准，写进代码或回复前确认存在。
 2. 涉及协议、存储、命令、权限或目录职责时，先定位契约来源及覆盖测试。
 3. 声明本次验证范围及不运行的项目；完成后如实报告通过、失败、跳过和未执行项。
 4. 检查目标目录是否有更具体的 `AGENTS.md`；文档与代码冲突时，以脚本、测试和 CI 为执行事实来源，并同步修正文档。
@@ -76,7 +76,7 @@ Pisper 包含 React Web、Node.js Runtime、Tauri 2 桌面/移动壳和 Rust TUI
 - 下拉框只用下面几种：纯文字选项用 `AppSelect`；选项带图标、色块等内容时直接组合 `ui/select`；芯片触发的单选或命令菜单用 `DropdownMenu`；可搜索的长列表用 `Popover` + `Command`。不得使用原生 `<select>`（`AppSelect` 的触屏降级除外），不得用透明叠层伪装下拉框。
 - 滑条只用 `ui/slider`；分档滑条加 `showSteps`，或用 `src/components/app/LevelSlider.tsx`。
 - 文本、数字、时间、密码字段用 `ui/input` / `ui/textarea`，带图标或内嵌按钮的字段用 `InputGroup`；复选用 `ui/checkbox`，设置类开关用 `ui/switch`。原生 `<input>` 只留给文件选择、视觉隐藏的单选和取色器。
-- 切换视图面板用 `Tabs`，互斥选项用 `SegmentedControl`；两者外观相同，不再各自覆盖成铺满整行或别的样子。
+- 切换视图面板用 `Tabs`，互斥选项用 `SegmentedControl`；两者外观相同，调用方不覆盖成铺满整行或别的样子。
 - 面板、检查器、对话框里的空状态用 `InlineEmptyState compact`；整页空状态用 `PageState`。
 - 控件尺寸按规格 v2：按钮、输入框、下拉框 32px（小号 28），窄屏与触屏 44px。44 指触控范围：手机输入框工具行看得见的是 36 的圆 / 胶囊，透明 `::after` 把触控范围扩到 44（`COMPOSER_PHONE_TARGET_CLASSES`）。
 - 同一个控件在多个页面出现时（例如输入框的模型芯片）必须复用同一组件，经 Feature 公共接口导出，不得复制一份再改样式。
