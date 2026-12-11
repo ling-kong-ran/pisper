@@ -18,6 +18,9 @@
   ; 先确认程序已经退出（与模板随后的检查同一个提示）。用户在这里取消会中止安装，
   ; 此时还什么都没删，原来的程序照常可用。
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !ifdef PISPER_OFFLINE_INSTALLER
+    !insertmacro PisperUpgradeWebView2
+  !endif
   !insertmacro PisperClearBundledDirs
 !macroend
 
@@ -42,6 +45,9 @@
     RMDir /r "$LOCALAPPDATA\${BUNDLEID}\components"
     Delete "$LOCALAPPDATA\${BUNDLEID}\desktop-sidecar.json"
     Delete "$LOCALAPPDATA\${BUNDLEID}\iroh-tunnel-status.json"
+    ; 离线包记下的 WebView2 升级结果。
+    DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "WebView2UpdatedBy"
+    DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "WebView2UpdatedTo"
 
     ; 会话、设置和记忆在 ~/.pisper；勾选“删除应用程序数据”时一并删除
     ; （模板已经删了两个应用数据目录，里面有内置浏览器的登录状态）。

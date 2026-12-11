@@ -208,6 +208,33 @@ test('Windows dependency notices precede downloads and provide localized recover
   // Windows makensis 无法解析盘符路径中的混合分隔符。
   assert.ok(offlineHooks.includes('${__FILEDIR__}\\prerequisites.nsh'))
   assert.doesNotMatch(offlineHooks, /\$\{__FILEDIR__\}\//)
+  // 已装着旧 WebView2 的内网机器：Tauri 只在缺失时安装，离线包要在安装阶段用随包安装程序升级它。
+  const cleanupHooks = await readFile('src-tauri/installer/cleanup.nsh', 'utf8')
+  assert.match(
+    cleanupHooks,
+    /!macro NSIS_HOOK_PREINSTALL[\s\S]*CheckIfAppIsRunning[\s\S]*!ifdef PISPER_OFFLINE_INSTALLER\s+!insertmacro PisperUpgradeWebView2\s+!endif[\s\S]*!macroend/,
+  )
+  const upgrade = hooks.match(/!macro PisperUpgradeWebView2\b([\s\S]*?)!macroend/)?.[1]
+  assert.ok(upgrade, 'offline WebView2 upgrade macro is missing')
+  // 自动更新、静默安装和刚由 Tauri 装上的情况都不再运行；整机版要以管理员身份运行才会被升级。
+  assert.match(upgrade, /\$UpdateMode <> 1/)
+  assert.match(upgrade, /\$PisperWebView2WasMissing <> 1/)
+  assert.match(upgrade, /\$\{AndIfNot\} \$\{Silent\}/)
+  // 与 Tauri 区段同一个源文件和文件名：NSIS 只存一份，CI 也只会解出一个随包安装程序。
+  assert.ok(
+    upgrade.includes(
+      'File "/oname=$TEMP\\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"',
+    ),
+  )
+  assert.match(
+    upgrade,
+    /ExecShellWait "runas" "\$TEMP\\MicrosoftEdgeWebView2RuntimeInstaller\.exe" "\/silent \/install"/,
+  )
+  assert.match(
+    upgrade,
+    /WriteRegStr SHCTX "\$\{MANUPRODUCTKEY\}" "WebView2UpdatedBy" "\$\{VERSION\}"/,
+  )
+  assert.match(cleanupHooks, /DeleteRegValue SHCTX "\$\{MANUPRODUCTKEY\}" "WebView2UpdatedBy"/)
   const requiredKeys = [
     'installingWebview2',
     'webview2Downloading',
