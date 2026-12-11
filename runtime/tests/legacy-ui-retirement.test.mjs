@@ -27,6 +27,22 @@ test('business UI no longer depends on the legacy primitive barrel', async () =>
   assert.deepEqual(legacyImports, [])
 })
 
+// 内网机器的 WebView2 可能停在 Chromium 105 之前：脚本里的选择器带 :has() 会直接抛错
+// （右侧浏览器的遮挡检查因此一直失败，网页一直藏着）。Tailwind 类名里的 [&:has(...)] 只是样式，
+// 旧版本忽略即可，不在此列。
+test('selectors queried from script avoid :has() for older WebView2', async () => {
+  const files = await sourceFiles('src')
+  const offenders = []
+  for (const file of files) {
+    const source = await readFile(file, 'utf8')
+    for (const [literal] of source.matchAll(/(['"`])(?:(?!\1)[^\\\n]|\\.)*\1/g)) {
+      if (literal.includes(':has(') && !literal.includes('[&') && !literal.includes('has-['))
+        offenders.push(`${file}: ${literal}`)
+    }
+  }
+  assert.deepEqual(offenders, [])
+})
+
 test('app primitives compose shadcn controls and share project Tailwind tokens', async () => {
   const [primitives, settings, styles, schedules, featurePage] = await Promise.all([
     readFile('src/components/ui/app-primitives.tsx', 'utf8'),

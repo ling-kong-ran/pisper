@@ -16,8 +16,10 @@ import {
 // 每 6 帧（约 100ms）查一次遮挡：命中测试比读矩形贵，弹层晚 100ms 让路也看不出来。
 const OCCLUSION_INTERVAL_FRAMES = 6
 // Radix 的下拉、选择框和弹出面板都包在这一层。提示气泡除外：鼠标路过时不该让网页闪一下。
-const FLOATING_LAYER_SELECTOR =
-  '[data-radix-popper-content-wrapper]:not(:has([data-slot="tooltip-content"]))'
+// 不用 :has() 写在选择器里：Chromium 105 之前的 WebView2（内网机器常见）会直接抛错，
+// 遮挡检查一直失败，网页就一直藏着，面板只剩空白。
+const FLOATING_LAYER_SELECTOR = '[data-radix-popper-content-wrapper]'
+const TOOLTIP_SELECTOR = '[data-slot="tooltip-content"]'
 
 let nextBrowserId = 0
 
@@ -104,9 +106,9 @@ export function useNativeBrowser({
           width: window.innerWidth,
           height: window.innerHeight,
         })
-        const layers = [...document.querySelectorAll(FLOATING_LAYER_SELECTOR)].map((layer) =>
-          layer.getBoundingClientRect(),
-        )
+        const layers = [...document.querySelectorAll(FLOATING_LAYER_SELECTOR)]
+          .filter((layer) => !layer.querySelector(TOOLTIP_SELECTOR))
+          .map((layer) => layer.getBoundingClientRect())
         occluded =
           isOccluded(slot, points, (x, y) => document.elementFromPoint(x, y)) ||
           overlapsAny(rect, layers)
