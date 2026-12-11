@@ -1,9 +1,9 @@
 {
-  "version": "0.1.102",
-  "tag": "app-v0.1.102",
-  "url": "https://github.com/ling-kong-ran/pisper/releases/tag/app-v0.1.102",
+  "version": "0.1.103",
+  "tag": "app-v0.1.103",
+  "url": "https://github.com/ling-kong-ran/pisper/releases/tag/app-v0.1.103",
   "apk": "app-universal-release-signed.apk",
   "ipa": "pisper-ios-unsigned.ipa",
-  "notes": "## Pisper App 0.1.102\n\n- 发布日期：2026-12-10（北京时间）\n- 发布标签：`app-v0.1.102`\n- 对比基线：`app-v0.1.101`\n\n## 更新内容\n\n### 新增功能\n\n- feat(providers): add Google AI Ultra and OAuth subscription login, proactive expiry prompts, and cleaner models settings\n\n## 升级说明\n\n- Android 安装包（APK，已签名）与 iOS 构建产物见 Release 附件。\n- iOS 产物为未签名构建，需使用 AltStore、Sideloadly 或开发者账号重新签名后安装。\n\n## 完整变更\n\n- [查看完整变更](https://github.com/ling-kong-ran/pisper/compare/app-v0.1.101...app-v0.1.102)\n- [构建源提交](https://github.com/ling-kong-ran/pisper/commit/d018dea63109a22d11d1340311a16161a4dc5c15)",
-  "releaseDate": "2026-12-10"
+  "notes": "## Pisper App 0.1.103\n\n- 发布日期：2026-12-11（北京时间）\n- 发布标签：`app-v0.1.103`\n- 对比基线：`app-v0.1.102`\n\n## 更新内容\n\n### 优化改进\n\n- perf(desktop): trim untraced runtime files so installs and updates write half as many files\n\n### 问题修复\n\n- fix(browser): show the side browser on WebView2 older than Chromium 105\n- fix(sessions): release the compaction gate when a stopped compaction hangs\n\n### 其他变更\n\n- chore(deps): update pi coding agent\n- build(release): release Desktop and Runtime when the runtime file trace changes\n\n## 升级说明\n\n- Android 安装包（APK，已签名）与 iOS 构建产物见 Release 附件。\n- iOS 产物为未签名构建，需使用 AltStore、Sideloadly 或开发者账号重新签名后安装。\n\n## 完整变更\n\n- [查看完整变更](https://github.com/ling-kong-ran/pisper/compare/app-v0.1.102...app-v0.1.103)\n- [构建源提交](https://github.com/ling-kong-ran/pisper/commit/15ad21c3c06924b895be4bf05bec95492f1dc0ef)",
+  "releaseDate": "2026-12-11"
 }
