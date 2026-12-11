@@ -17,7 +17,7 @@ import { nodeFileTrace } from '@vercel/nft'
 import { mkdtemp, readFile, readdir, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { isBuiltin } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -170,6 +170,19 @@ function keptPackagePrefix(relativePath, keepPackages) {
   )
 }
 
+// @vercel/nft 默认只按 `..` 判断路径是否落在 base 之外；Windows 跨盘符时（如工作区在 D:\、
+// homedir 在 C:\），path.relative 返回带盘符的绝对路径，导致 nft 试图读取宿主目录而报错。
+export function isOutsideTraceBase(relativePath) {
+  return (
+    !relativePath ||
+    isAbsolute(relativePath) ||
+    /^[A-Za-z]:[\\/]/.test(relativePath) ||
+    relativePath === '..' ||
+    relativePath.startsWith(`..${sep}`) ||
+    relativePath.startsWith('../')
+  )
+}
+
 export async function traceRuntimeFiles({ runtimeDir, criticalPaths = [], keepPackages = [] }) {
   const nodeModules = join(runtimeDir, 'node_modules')
   const runtimeFiles = (await listFiles(join(runtimeDir, 'runtime'))).filter((path) =>
@@ -208,6 +221,7 @@ export async function traceRuntimeFiles({ runtimeDir, criticalPaths = [], keepPa
     base: runtimeDir,
     processCwd: runtimeDir,
     mixedModules: true,
+    ignore: isOutsideTraceBase,
   })
   const keep = new Set(
     [...fileList].map(posixPath).filter((path) => path.startsWith('node_modules/')),

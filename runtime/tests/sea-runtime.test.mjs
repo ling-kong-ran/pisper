@@ -18,6 +18,7 @@ import {
   selectClipboardPackage,
   selectPiTuiNativeFiles,
 } from '../../scripts/sea-runtime.mjs'
+import { isOutsideTraceBase, traceRuntimeFiles } from '../../scripts/trace-runtime-files.mjs'
 
 async function createFile(root, relativePath, contents = 'runtime') {
   const path = join(root, ...relativePath.split('/'))
@@ -464,4 +465,41 @@ test('SEA critical closure audits dynamic packages and reports missing files', a
   } finally {
     await rm(runtime, { recursive: true, force: true })
   }
+})
+
+test('traceRuntimeFiles ignores host paths outside runtimeDir including Windows cross-drive paths', async (t) => {
+  assert.equal(isOutsideTraceBase(''), true)
+  assert.equal(isOutsideTraceBase('..'), true)
+  assert.equal(isOutsideTraceBase('../outside.js'), true)
+  assert.equal(isOutsideTraceBase('C:\\Users\\runneradmin\\Documents'), true)
+  assert.equal(isOutsideTraceBase('/etc/hosts'), true)
+  assert.equal(isOutsideTraceBase('node_modules/demo/index.js'), false)
+
+  const runtime = await mkdtemp(join(tmpdir(), 'pisper-trace-outside-'))
+  t.after(() => rm(runtime, { recursive: true, force: true }))
+  const missingHostPath =
+    process.platform === 'win32'
+      ? 'Z:\\pisper-nonexistent-host-dir\\Documents'
+      : '/pisper-nonexistent-host-dir/Documents'
+  await createFile(
+    runtime,
+    'runtime/entry.mjs',
+    "import { value } from 'demo-pkg'\nexport { value }\n",
+  )
+  await createFile(
+    runtime,
+    'node_modules/demo-pkg/package.json',
+    JSON.stringify({ name: 'demo-pkg', version: '1.0.0', type: 'module', main: 'index.js' }),
+  )
+  await createFile(
+    runtime,
+    'node_modules/demo-pkg/index.js',
+    `import { readFileSync } from 'node:fs'\nexport const value = () => readFileSync(${JSON.stringify(missingHostPath)}, 'utf8')\n`,
+  )
+  await createFile(runtime, 'node_modules/demo-pkg/unused.js', 'export const unused = true\n')
+
+  const result = await traceRuntimeFiles({ runtimeDir: runtime })
+  assert.equal(result.fileCount, 1)
+  assert.equal(await exists(join(runtime, 'node_modules/demo-pkg/index.js')), true)
+  assert.equal(await exists(join(runtime, 'node_modules/demo-pkg/unused.js')), false)
 })
