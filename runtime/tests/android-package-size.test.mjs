@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -266,6 +266,40 @@ test('mobile Runtime trimming keeps loaded files, licenses and Pi, and fails on 
       traceRuntimeFiles({ runtimeDir }),
       /trimming broke 1 module\(s\): used-package/,
     )
+  } finally {
+    await rm(runtimeDir, { recursive: true, force: true })
+  }
+})
+
+test('desktop Runtime trimming keeps whole packages and drops links to trimmed files', async () => {
+  const runtimeDir = await mkdtemp(join(tmpdir(), 'pisper-trace-desktop-test-'))
+  try {
+    await writeTree(runtimeDir, {
+      'runtime/entry.mjs': "export const load = () => import('driver')\n",
+      'node_modules/driver/package.json': '{"name":"driver","type":"module","main":"index.js"}',
+      'node_modules/driver/index.js': 'export default 1\n',
+      // 整包保留的包按拼接路径加载自己的文件，它依赖的包也要被追踪到。
+      'node_modules/driver/lib/server.js': "import 'helper'\n",
+      'node_modules/driver/lib/injected.txt': 'script',
+      'node_modules/helper/package.json': '{"name":"helper","type":"module","main":"index.js"}',
+      'node_modules/helper/index.js': 'export default 1\n',
+      'node_modules/helper/unused.js': 'export default 2\n',
+      'node_modules/tool/package.json': '{"name":"tool","type":"module","bin":"cli.js"}',
+      'node_modules/tool/cli.js': '#!/usr/bin/env node\n',
+    })
+    await mkdir(join(runtimeDir, 'node_modules/.bin'))
+    await symlink('../tool/cli.js', join(runtimeDir, 'node_modules/.bin/tool'))
+    await symlink('../driver/index.js', join(runtimeDir, 'node_modules/.bin/driver'))
+
+    await traceRuntimeFiles({ runtimeDir, keepPackages: ['driver'] })
+    const exists = (path) => existsSync(join(runtimeDir, path))
+    assert.ok(exists('node_modules/driver/lib/injected.txt'))
+    assert.ok(exists('node_modules/driver/lib/server.js'))
+    assert.ok(exists('node_modules/helper/index.js'))
+    assert.ok(!exists('node_modules/helper/unused.js'))
+    assert.ok(!exists('node_modules/tool/cli.js'))
+    await assert.rejects(lstat(join(runtimeDir, 'node_modules/.bin/tool')), { code: 'ENOENT' })
+    assert.ok((await lstat(join(runtimeDir, 'node_modules/.bin/driver'))).isSymbolicLink())
   } finally {
     await rm(runtimeDir, { recursive: true, force: true })
   }

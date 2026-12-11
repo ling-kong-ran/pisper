@@ -1,12 +1,14 @@
-// 移动 Runtime 按文件裁剪 node_modules：从 bundle 产物出发追踪真正会被加载的文件，
+// Runtime 按文件裁剪 node_modules：从 bundle 产物出发追踪真正会被加载的文件，
 // 其余的（另一种模块格式的副本、浏览器构建、编码器、未用到的子模块等）一律删掉。
 // 包体积按包整删只能去掉整包不用的依赖，留下的包里往往一半以上是用不到的文件。
+// 桌面端也裁：Windows 安装和更新的耗时主要花在逐个删、写上万个小文件（Defender 逐个扫描）。
 //
 // 追踪看不见用运行时拼出来的路径，所以两类文件直接列为追踪起点：
 // - Pi 引擎（@earendil-works/*）自己的 dist：Pisper 按计算出的 URL 加载它的子模块，
 //   Pi 也用拼接路径懒加载 Provider 和 OAuth 模块；
 // - criticalRuntimeEntries 里的关键文件（如 pdfjs 的 worker）。
-// 每个包的 package.json 和许可证文件始终保留。
+// 每个包的 package.json 和许可证文件始终保留。keepPackages 列出的包整包保留，
+// 它们自己的模块文件也都作为追踪起点，依赖照样保住。
 //
 // 裁剪前后各在独立 Node 进程里把这些起点逐个 import 一遍：裁剪前能加载、裁剪后加载失败的
 // 模块说明追踪漏了文件，直接让构建失败，不把缺文件的 Runtime 装进安装包。
@@ -57,6 +59,30 @@ function isPiOwnFile(relativePath) {
   if (!relativePath.startsWith(`${PI_SCOPE}/`)) return false
   // Pi 包里嵌套的 node_modules 是第三方依赖，照常按追踪结果裁剪。
   return !relativePath.slice(`${PI_SCOPE}/`.length).includes('/node_modules/')
+}
+
+// npm 在 .bin 里放的链接（Linux、macOS 是符号链接）指向的文件可能刚被裁掉。悬空的链接
+// 会让发布归档和冒烟检查在 realpath 时失败，一并删掉；还指向现存文件的链接保留。
+async function removeDanglingLinks(directory) {
+  let entries
+  try {
+    entries = await readdir(directory, { withFileTypes: true })
+  } catch (error) {
+    if (error?.code === 'ENOENT') return
+    throw error
+  }
+  for (const entry of entries) {
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) await removeDanglingLinks(path)
+    else if (entry.isSymbolicLink()) {
+      try {
+        await stat(path)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+        await rm(path, { force: true })
+      }
+    }
+  }
 }
 
 async function removeEmptyDirectories(directory) {
@@ -134,7 +160,17 @@ async function isCommandEntry(path) {
   return (await readFile(path, 'utf8')).startsWith('#!')
 }
 
-export async function traceRuntimeFiles({ runtimeDir, criticalPaths = [] }) {
+function keptPackagePrefix(relativePath, keepPackages) {
+  const match = /^node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(relativePath)
+  return Boolean(
+    match &&
+    keepPackages.some((name) =>
+      name.endsWith('*') ? match[1].startsWith(name.slice(0, -1)) : match[1] === name,
+    ),
+  )
+}
+
+export async function traceRuntimeFiles({ runtimeDir, criticalPaths = [], keepPackages = [] }) {
   const nodeModules = join(runtimeDir, 'node_modules')
   const runtimeFiles = (await listFiles(join(runtimeDir, 'runtime'))).filter((path) =>
     MODULE_SUFFIXES.some((suffix) => path.endsWith(suffix)),
@@ -155,6 +191,13 @@ export async function traceRuntimeFiles({ runtimeDir, criticalPaths = [] }) {
     if (!runtimeFiles.includes(path) && !(await isCommandEntry(path)))
       probes.push(pathToFileURL(path).href)
   }
+  // 整包保留的包只参与追踪、不逐个加载探测：其中不少文件加载即有副作用（启动浏览器驱动等）。
+  const keptFiles = keepPackages.length
+    ? (await listFiles(nodeModules)).filter((path) =>
+        keptPackagePrefix(posixPath(relative(runtimeDir, path)), keepPackages),
+      )
+    : []
+  roots.push(...keptFiles.filter((path) => MODULE_SUFFIXES.some((suffix) => path.endsWith(suffix))))
   const loadedBefore = await loadableModules(runtimeDir, probes)
   // 外部包入口按 Node 实际解析到的文件加入追踪，bundle 里的懒加载 import 追踪器未必看得到。
   for (const [specifier, resolved] of loadedBefore) {
@@ -171,6 +214,7 @@ export async function traceRuntimeFiles({ runtimeDir, criticalPaths = [] }) {
   )
   for (const path of piFiles) keep.add(posixPath(relative(runtimeDir, path)))
   for (const path of criticalPaths) keep.add(path)
+  for (const path of keptFiles) keep.add(posixPath(relative(runtimeDir, path)))
 
   const removed = { bytes: 0, fileCount: 0 }
   for (const path of await listFiles(nodeModules)) {
@@ -181,6 +225,7 @@ export async function traceRuntimeFiles({ runtimeDir, criticalPaths = [] }) {
     removed.fileCount += 1
     await rm(path, { force: true })
   }
+  await removeDanglingLinks(nodeModules)
   await removeEmptyDirectories(nodeModules)
 
   const loadedAfter = await loadableModules(runtimeDir, probes)
@@ -193,9 +238,7 @@ export async function traceRuntimeFiles({ runtimeDir, criticalPaths = [] }) {
           ? posixPath(relative(runtimeDir, fileURLToPath(specifier)))
           : specifier,
       )
-    throw new Error(
-      `Mobile Runtime file trimming broke ${broken.length} module(s): ${names.join(', ')}`,
-    )
+    throw new Error(`Runtime file trimming broke ${broken.length} module(s): ${names.join(', ')}`)
   }
   return { ...removed, probedModules: probes.length, loadedModules: loadedAfter.size }
 }
