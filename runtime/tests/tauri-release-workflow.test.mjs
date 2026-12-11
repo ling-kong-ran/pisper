@@ -606,15 +606,61 @@ test('Windows installer clears bundled folders on every install and leaves nothi
   // 只删随包目录，绝不递归删除安装目录本身。
   assert.doesNotMatch(cleanup, /RMDir \/r "\$INSTDIR"/)
 
-  // 程序还开着时先走运行检查；用户取消会中止安装，此时还没删任何东西。
+  // 升级时随包目录整套挪走（改名），由新版本启动后在后台删；改名失败时安装程序退回原地删除。
+  const retire = macro('PisperRetireBundledDirs')
+  for (const directory of bundled)
+    assert.match(retire, new RegExp(`PisperRetireBundledDir "${directory}"`))
+  assert.match(
+    macro('PisperRetireBundledDir'),
+    /Rename "\$INSTDIR\\\$\{name\}"[\s\S]*RMDir \/r "\$INSTDIR\\\$\{name\}"/,
+  )
+  assert.ok(clear.includes('RMDir /r "$INSTDIR\\${PISPER_RETIRED_DIR}"'))
+  const desktopShell = await readFile('src-tauri/src/desktop_shell/mod.rs', 'utf8')
+  const retiredDir = cleanup.match(/!define PISPER_RETIRED_DIR "([^"]+)"/)?.[1]
+  assert.ok(
+    retiredDir && desktopShell.includes(`const RETIRED_INSTALL_DIR: &str = "${retiredDir}";`),
+  )
+  assert.match(desktopShell, /remove_retired_install_files\(app\.handle\(\)\)/)
+
+  // 程序还开着时先走运行检查；用户取消会中止安装，此时还没挪动任何东西。
   const preinstall = macro('NSIS_HOOK_PREINSTALL')
   assert.ok(
     preinstall.indexOf('CheckIfAppIsRunning') >= 0 &&
-      preinstall.indexOf('CheckIfAppIsRunning') < preinstall.indexOf('PisperClearBundledDirs'),
+      preinstall.indexOf('CheckIfAppIsRunning') < preinstall.indexOf('PisperRetireBundledDirs 1'),
+  )
+  // 环境变量只给“先卸载旧版本”那一步用，安装完成后启动的 Pisper 不能继承。
+  assert.match(preinstall, /SetEnvironmentVariable\(t "\$\{PISPER_UPGRADE_ENV\}", p 0\)/)
+
+  // 手动覆盖安装默认先运行旧版本的卸载程序：第一页（不显示）记下命令行工具并标记这是升级。
+  // 函数体在模板常量之前展开，标识只能写死，必须与 tauri.conf.json 一致。
+  assert.ok(
+    cleanup.includes(`!define PISPER_BUNDLE_ID "${config.identifier}"`),
+    'PISPER_BUNDLE_ID must match the Tauri identifier',
+  )
+  assert.match(cleanup, /^Page custom PisperBeforeInstall$/m)
+  assert.match(
+    cleanup,
+    /Function PisperBeforeInstall[\s\S]*SetEnvironmentVariable\(t "\$\{PISPER_UPGRADE_ENV\}", t "1"\)[\s\S]*StrCpy \$PisperCliWasInstalled 1[\s\S]*Abort\s+FunctionEnd/,
+  )
+  // 旧版本卸载程序删掉了命令行工具时放回托管标记，启动时 refresh_managed_cli 会装回去。
+  assert.match(
+    macro('NSIS_HOOK_POSTINSTALL'),
+    /\$PisperCliWasInstalled = 1[\s\S]*FileWrite \$R8 "PISPER_CLI_MANAGED_V1/,
+  )
+  const cliManager = await readFile('src-tauri/src/desktop_shell/cli_manager.rs', 'utf8')
+  assert.match(cliManager, /const MANAGED_MARKER: &str = "PISPER_CLI_MANAGED_V1";/)
+  // 新版本的卸载程序认得这次是升级：只把随包目录挪走，不删用户环境。
+  const preuninstall = macro('NSIS_HOOK_PREUNINSTALL')
+  assert.match(preuninstall, /ReadEnvStr \$PisperUpgradeUninstall "\$\{PISPER_UPGRADE_ENV\}"/)
+  assert.ok(
+    preuninstall.indexOf('CheckIfAppIsRunning') < preuninstall.indexOf('PisperRetireBundledDirs 0'),
   )
 
   const uninstall = macro('NSIS_HOOK_POSTUNINSTALL')
-  assert.match(uninstall, /\$\{If\} \$UpdateMode <> 1/)
+  assert.match(
+    uninstall,
+    /\$\{If\} \$UpdateMode <> 1\s+\$\{AndIf\} \$PisperUpgradeUninstall != "1"/,
+  )
   // 命令行工具：只动带托管标记的那份，并从用户 PATH 去掉它的目录。
   assert.match(
     uninstall,

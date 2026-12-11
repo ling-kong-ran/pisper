@@ -5,12 +5,66 @@
 ; 本文件在模板定义 BUNDLEID、INSTALLMODE 等常量之前被包含：用到它们的地方只能写在宏里
 ; （插入时才展开），函数只通过栈接收路径。
 
+; 函数体在包含时就展开，用不了模板的 BUNDLEID，只能写死；测试核对它与 tauri.conf.json 的 identifier 一致。
+!define PISPER_BUNDLE_ID "com.lingkongran.pisper"
+; 安装程序设给“先卸载旧版本”那一步的环境变量：卸载程序是安装程序的子进程，继承得到；
+; 从控制面板卸载时没有它。
+!define PISPER_UPGRADE_ENV "PISPER_UPGRADE_UNINSTALL"
+; 上一版的随包目录改名挪到这里，新版本启动后在后台删（见 desktop_shell 的 remove_retired_install_files）。
+!define PISPER_RETIRED_DIR ".pisper-old"
+
+Var PisperCliWasInstalled
+Var PisperUpgradeUninstall
+
+; 安装向导的第一步，不显示，排在模板“已安装旧版本”那一页之前。手动覆盖安装默认会先运行旧版本的
+; 卸载程序：它逐个删上万个文件，还会删掉“安装命令行工具”放的 pisper.exe 和 PATH 条目。
+; 这里先记下命令行工具装没装（安装完成后放回标记，启动时由 refresh_managed_cli 装回），
+; 再告诉新版本的卸载程序这是升级，让它跳过这些。
+Page custom PisperBeforeInstall
+Function PisperBeforeInstall
+  System::Call 'kernel32::SetEnvironmentVariable(t "${PISPER_UPGRADE_ENV}", t "1")'
+  ${If} ${FileExists} "$LOCALAPPDATA\${PISPER_BUNDLE_ID}\cli\.pisper-cli-managed"
+    StrCpy $PisperCliWasInstalled 1
+  ${EndIf}
+  Abort
+FunctionEnd
+
 ; 随安装包整套提供的目录（tauri.conf.json 的 bundle.resources）。只删这几个，
 ; 不递归删 $INSTDIR：用户可能把程序装进了放着别的东西的目录。
 !macro PisperClearBundledDirs
   ${If} $INSTDIR != ""
     RMDir /r "$INSTDIR\sidecar-runtime"
     RMDir /r "$INSTDIR\desktop"
+    RMDir /r "$INSTDIR\${PISPER_RETIRED_DIR}"
+  ${EndIf}
+!macroend
+
+; 升级时不在原地逐个删旧文件：同一磁盘上改名瞬间完成，删除交给新版本启动后的后台任务。
+; 改名失败（文件被占用等）时，安装程序退回原地删除；卸载程序不删，交给模板随后的逐个删除。
+!macro PisperRetireBundledDir name fallback
+  ${If} ${FileExists} "$INSTDIR\${name}\*.*"
+    ClearErrors
+    Rename "$INSTDIR\${name}" "$R8\${name}"
+    ${If} ${Errors}
+    ${AndIf} ${fallback} = 1
+      RMDir /r "$INSTDIR\${name}"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro PisperRetireBundledDirs fallback
+  ${If} $INSTDIR != ""
+    Push $R8
+    ; 每次挪进一个新的子目录：上一次的还没删完也不会冲突。
+    System::Call 'kernel32::GetTickCount()i.R8'
+    StrCpy $R8 "$INSTDIR\${PISPER_RETIRED_DIR}\$R8"
+    CreateDirectory "$R8"
+    !insertmacro PisperRetireBundledDir "sidecar-runtime" ${fallback}
+    !insertmacro PisperRetireBundledDir "desktop" ${fallback}
+    ; 什么都没挪进去时不留下空目录。
+    RMDir "$R8"
+    RMDir "$INSTDIR\${PISPER_RETIRED_DIR}"
+    Pop $R8
   ${EndIf}
 !macroend
 
@@ -18,15 +72,41 @@
   ; 先确认程序已经退出（与模板随后的检查同一个提示）。用户在这里取消会中止安装，
   ; 此时还什么都没删，原来的程序照常可用。
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ; 先卸载旧版本那一步已经过去了；安装完成后启动的 Pisper 不能带着这个变量。
+  System::Call 'kernel32::SetEnvironmentVariable(t "${PISPER_UPGRADE_ENV}", p 0)'
   !ifdef PISPER_OFFLINE_INSTALLER
     !insertmacro PisperUpgradeWebView2
   !endif
-  !insertmacro PisperClearBundledDirs
+  !insertmacro PisperRetireBundledDirs 1
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  ; 旧版本的卸载程序删掉了命令行工具：放回托管标记，下次启动时 refresh_managed_cli 会重新安装它和 PATH 条目。
+  ${If} $PisperCliWasInstalled = 1
+  ${AndIfNot} ${FileExists} "$LOCALAPPDATA\${BUNDLEID}\cli\.pisper-cli-managed"
+    Push $R8
+    CreateDirectory "$LOCALAPPDATA\${BUNDLEID}\cli"
+    FileOpen $R8 "$LOCALAPPDATA\${BUNDLEID}\cli\.pisper-cli-managed" w
+    FileWrite $R8 "PISPER_CLI_MANAGED_V1$\n"
+    FileClose $R8
+    Pop $R8
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  ReadEnvStr $PisperUpgradeUninstall "${PISPER_UPGRADE_ENV}"
+  ${If} $PisperUpgradeUninstall == "1"
+    ; 覆盖安装前的卸载：程序要先退出，才能把随包目录挪走。
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    !insertmacro PisperRetireBundledDirs 0
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
   ; 升级时模板不会走卸载；万一带着 /UPDATE 卸载，紧接着就要装新版本，不动用户环境。
+  ; 覆盖安装前的卸载同理：新版本马上装回来，命令行工具、组件和数据都留着。
   ${If} $UpdateMode <> 1
+  ${AndIf} $PisperUpgradeUninstall != "1"
     !insertmacro PisperClearBundledDirs
     RMDir "$INSTDIR"
 

@@ -533,6 +533,28 @@ fn stop_background_work(app: &AppHandle) {
     stop_sidecar(app);
 }
 
+// Windows 安装程序把上一版的随包目录改名挪进 .pisper-old（瞬间完成），不再在安装时逐个删上万个文件；
+// 这里等启动忙完后在后台删掉。被占用删不掉的留到下次启动再删。
+#[cfg(target_os = "windows")]
+const RETIRED_INSTALL_DIR: &str = ".pisper-old";
+
+#[cfg(target_os = "windows")]
+fn remove_retired_install_files(app: &AppHandle) {
+    let Ok(resource_dir) = app.path().resource_dir() else {
+        return;
+    };
+    let retired = resource_dir.join(RETIRED_INSTALL_DIR);
+    if !retired.is_dir() {
+        return;
+    }
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(20));
+        if let Err(error) = std::fs::remove_dir_all(&retired) {
+            eprintln!("Failed to remove files left by the previous version: {error}");
+        }
+    });
+}
+
 // 自更新退出前：Windows 上更新器启动安装程序后直接结束进程，不经过 RunEvent::Exit，
 // 所以这里要自己收尾，安装程序才能覆盖 sidecar 等文件。
 pub(crate) fn prepare_for_update_exit(app: &AppHandle) {
@@ -952,6 +974,8 @@ pub fn run() {
                 }
                 // 壳安装包的整理和定时检查都在后台任务里，不拖慢启动。
                 shell_installer::start(app.handle());
+                #[cfg(target_os = "windows")]
+                remove_retired_install_files(app.handle());
                 Ok(())
             })();
             if result.is_err() {
