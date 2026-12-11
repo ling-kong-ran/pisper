@@ -274,6 +274,46 @@ test('messages sent during manual compaction queue and run after it finishes', a
   assert.match(session.agent.followUpQueue.messages[0].content[0].text, /from the composer/)
 })
 
+// #58：Provider 不理会停止时，手动压缩以前没有中止护栏，门闩永远不放，会话一直“压缩中”。
+test('stopping a manual compaction that ignores the abort releases the gate after the deadline', async (t) => {
+  const { runtime, session } = await sdkQueue(t)
+  const id = session.sessionId
+  session._isAgentRunActive = false
+  runtime.liveSessions.set(id, { streaming: false, queuedInputs: [] })
+  session.compact = () => new Promise(() => {})
+  runtime.getOrCreateSession = async () => runtime.sessions.get(id)
+  const value = runtime.sessions.get(id)
+  value.abortForceTimeoutMs = 50
+  const compacting = runtime.compactSession(id)
+  await new Promise((resolve) => setImmediate(resolve))
+  const live = runtime.liveSessions.get(id)
+  const gate = value.compactionGate
+  assert.equal(live.compaction.active, true)
+
+  assert.equal(await runtime.abortSession(id), true)
+  await assert.rejects(compacting, (error) => error?.code === 'timeout')
+  await gate.finished
+  assert.equal(value.compactionGate, undefined)
+  assert.equal(live.compaction.active, false)
+  assert.equal(live.compaction.status, 'aborted')
+  assert.equal(value.forceDisposed, true)
+  assert.equal(runtime.sessions.has(id), false, 'the force-disposed runtime is released')
+})
+
+test('a compaction cut off without compaction_end is closed when its gate is released', async (t) => {
+  const { runtime, session } = await sdkQueue(t)
+  const id = session.sessionId
+  const value = runtime.sessions.get(id)
+  const live = runtime.liveSessions.get(id)
+  runtime.beginSessionCompaction(value, live, 'threshold', new Date().toISOString())
+  value.abortedAt = Date.now()
+  runtime.endSessionCompaction(value, live)
+  assert.equal(value.compactionGate, undefined)
+  assert.equal(live.compaction.active, false)
+  assert.equal(live.compaction.status, 'aborted')
+  assert.equal(live.compaction.reason, 'threshold')
+})
+
 for (const reason of ['threshold', 'overflow']) {
   test(`messages submitted during ${reason} compaction wait in the current run's Pi queue`, async (t) => {
     const { runtime, session, enqueue } = await sdkQueue(t)

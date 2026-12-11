@@ -78,6 +78,7 @@ import {
 import { createSettleBarrierExtension, SettleBarrier } from './settle-barrier.mjs'
 import { installModelFallback, modelRef } from './model-fallback.mjs'
 import { installStepInterrupt } from './step-interrupt.mjs'
+import { runPromptWithAbortGuard } from './abort-guard.mjs'
 import { PermissionRuleService } from '../services/permission-rules.mjs'
 import {
   projectGoalTeam,
@@ -250,48 +251,9 @@ const MAX_SESSION_TITLE_CHARS = 20
 const MAX_RESIDENT_SESSION_RUNTIMES = 3
 const SESSION_RUNTIME_IDLE_TTL_MS = 5 * 60 * 1000
 const SESSION_RUNTIME_SWEEP_INTERVAL_MS = 60 * 1000
-// 强制中断会话的宽限期：正常停止信号超时后仍不退出时，直接 dispose 会话。
-const ABORT_FORCE_TIMEOUT_MS = 10_000
 // 同一工具调用的实时更新最短间隔（见 runSessionPrompt 的工具更新合并）。
 const TOOL_UPDATE_INTERVAL_MS = 100
-// 中止护栏：模型未在 abortForceTimeoutMs 内响应停止时强制销毁会话，避免卡在“已请求停止却仍运行”。
-// 平时不占定时器：abortSession 写入 abortedAt 后经 value.armAbortGuard 通知，这时才按截止时间挂一个定时器。
-async function runPromptWithAbortGuard(value, run) {
-  const timeoutMs = Number(value?.abortForceTimeoutMs) || ABORT_FORCE_TIMEOUT_MS
-  let timer = null
-  let forceSettle = () => {}
-  const forced = new Promise((_resolve, reject) => {
-    forceSettle = reject
-  })
-  const arm = () => {
-    const abortedAt = value?.abortedAt
-    if (timer || !abortedAt) return
-    timer = setTimeout(
-      () => {
-        const session = value?.session
-        if (session && typeof session.dispose === 'function') {
-          try {
-            session.dispose()
-          } catch {}
-          value.forceDisposed = true
-        }
-        forceSettle(
-          pisperError('timeout', 'agent', 'did not stop in time; the run was force-stopped'),
-        )
-      },
-      Math.max(0, abortedAt + timeoutMs - Date.now()),
-    )
-  }
-  if (value) value.armAbortGuard = arm
-  // 运行开始前就已请求停止（极少见）：立即按原截止时间计时。
-  arm()
-  try {
-    return await Promise.race([Promise.resolve().then(run), forced])
-  } finally {
-    clearTimeout(timer)
-    if (value?.armAbortGuard === arm) delete value.armAbortGuard
-  }
-}
+// 测试与旧调用方仍从这里引入。
 export { runPromptWithAbortGuard }
 const SESSION_HISTORY_READ_CHUNK_BYTES = 1024 * 1024
 // 历史消息缓存：限制条目数与源文件大小，避免大量会话文件导致内存膨胀。

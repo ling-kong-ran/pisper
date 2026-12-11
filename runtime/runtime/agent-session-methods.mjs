@@ -20,6 +20,7 @@ import {
   withdrawQueuedSessionInput,
 } from './session-input-queue.mjs'
 import { interruptCurrentStep } from './step-interrupt.mjs'
+import { runPromptWithAbortGuard } from './abort-guard.mjs'
 import { normalizePersistedCard, projectSessionCard } from '../services/session-card-summary.mjs'
 import { buildBoardView, sortBoardViewItems } from '../services/session-board-view.mjs'
 import { normalizeRemoteExecutor } from './executor-tools.mjs'
@@ -419,6 +420,21 @@ export const agentSessionMethods = {
 
   endSessionCompaction(value, live) {
     if (value.compactionGate?.live !== live) return
+    // 停止超时被强制收尾时引擎不会再发 compaction_end：这里补上终态，否则 /live 一直报“压缩中”，
+    // 输入框把之后的消息都当成压缩期间的排队。
+    if (live.compaction?.active) {
+      const aborted = Boolean(value.abortedAt || value.forceDisposed)
+      live.compaction = finishedCompaction(
+        live.compaction,
+        {
+          reason: live.compaction.reason,
+          aborted,
+          errorMessage: aborted ? '' : 'Compaction ended without a result',
+        },
+        new Date().toISOString(),
+      )
+      this.streamProjection.invalidate(value.session.sessionId)
+    }
     value.compactionGate.finish()
     delete value.compactionGate
     this.drainCompactionInputQueue(value.session.sessionId)
@@ -483,6 +499,8 @@ export const agentSessionMethods = {
     const existingLive = this.liveSessions.get(session.sessionId)
     if (this.sessionRunIsActive(session.sessionId, value)) throw pisperError('busy', 'session')
     if (existingLive?.compaction?.active) throw pisperError('busy', 'session', 'compacting context')
+    // 停止标记只属于单次运行或压缩：残留的旧标记会让下面的中止护栏一开始就倒计时。
+    delete value.abortedAt
 
     const startedAt = new Date().toISOString()
     const live = existingLive || {
@@ -510,7 +528,8 @@ export const agentSessionMethods = {
     this.streamProjection.invalidate(session.sessionId)
 
     try {
-      const result = await session.compact()
+      // 和运行一样挂中止护栏：Provider 不理会停止时，到期强制收尾，压缩门闩不会一直占着会话。
+      const result = await runPromptWithAbortGuard(value, () => session.compact())
       const finishedAt = new Date().toISOString()
       live.compaction = finishedCompaction(
         live.compaction,
@@ -531,9 +550,9 @@ export const agentSessionMethods = {
         {
           reason: 'manual',
           result: undefined,
-          aborted: false,
+          aborted: Boolean(value.abortedAt),
           willRetry: false,
-          errorMessage: `Compaction failed: ${message}`,
+          errorMessage: value.abortedAt ? '' : `Compaction failed: ${message}`,
         },
         finishedAt,
       )
@@ -542,6 +561,10 @@ export const agentSessionMethods = {
       throw error
     } finally {
       this.endSessionCompaction(value, live)
+      delete value.abortedAt
+      // 被强制收尾的运行时已经 dispose，不能再复用；下次打开会话时重建。
+      if (value.forceDisposed && !this.sessionRunIsActive(session.sessionId, value))
+        this.sessionLifecycle.disposeSessionRuntime(session.sessionId, value, { force: true })
     }
   },
 
