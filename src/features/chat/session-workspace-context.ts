@@ -96,3 +96,7 @@ export type TranscriptMeta = {
 }
 
 export const TranscriptMetaContext = createContext<TranscriptMeta | null>(null)
+
+// 转录里的工具输出存档属于哪个会话（子代理的存档也在父会话名下）：工具行据此给“查看完整输出”。
+// 没有提供时（旧入口、只读预览）不显示这个按钮。
+export const ToolOutputSessionContext = createContext('')

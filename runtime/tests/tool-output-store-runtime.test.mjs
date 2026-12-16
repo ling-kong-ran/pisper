@@ -147,6 +147,13 @@ test('a large tool output stays out of the next request and can be searched back
   assert.doesNotMatch(preview, /row 4321/)
   // 5000 行约 45KB；带着工具结果的那次请求只多出预览。
   assert.ok(requestBytes.at(-1) - requestBytes.at(-2) < 20 * 1024)
+  // 界面的工具行知道这份结果存了档，可以“查看完整输出”。
+  const live = await runtime.getSessionLive(id)
+  const tools = live.messages.flatMap((message) => message.runActivity?.tools || [])
+  assert.equal(tools.find((tool) => tool.name === 'bash')?.savedOutput, 'o1')
+  const full = await runtime.getSavedToolOutput(id, 'o1')
+  assert.equal(full.lines, 5001)
+  assert.match(full.text, /^row 1\n[\s\S]*\nrow 5000\n$/)
 
   // 存档只读，审批模式下也不弹批准。
   await runtime.setSessionExecutionMode(id, 'approval-required')

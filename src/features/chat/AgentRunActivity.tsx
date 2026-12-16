@@ -23,6 +23,8 @@ import { planFromActivity } from '@/lib/plan-protocol'
 import { terminalDisplayOutput } from '@/lib/terminal-output'
 import type { EntityRecord, TeamCommunication, TeamState, TeamTask } from '@/types/chat'
 import { ChatRequestNotice } from './ChatRequestNotice'
+import { SavedToolOutputLink } from './SavedToolOutputLink'
+import { ToolOutputSessionContext } from './session-workspace-context'
 import {
   SessionSubagentsContext,
   agentForSpawnCall,
@@ -735,6 +737,7 @@ const ActivityCard = memo(function ActivityCard({
   lastActivityAt,
 }: ActivityCardProps) {
   const subagents = useContext(SessionSubagentsContext)
+  const outputSessionId = useContext(ToolOutputSessionContext)
   const subagent = subagents ? subagentForActivity(activity, subagents.agents) : undefined
   const presentation = activityPresentation(activity, {
     t,
@@ -773,6 +776,9 @@ const ActivityCard = memo(function ActivityCard({
     !showCommandOutput && presentation.output && presentation.output !== presentation.detail
       ? presentation.output
       : ''
+  // 结果太大、Runtime 整份存了档：给一个“查看完整输出”。
+  const savedOutput =
+    outputSessionId && typeof activity.savedOutput === 'string' ? activity.savedOutput : ''
   // 工具行：等宽动词 + 路径/命令；非工具活动（计划、子 Agent、团队消息）用标题 + 说明。
   const row = (
     <>
@@ -839,7 +845,10 @@ const ActivityCard = memo(function ActivityCard({
           <span className="size-[14px] flex-none" aria-hidden="true" />
         </div>
       )}
-      {(presentation.changes.length > 0 || outputLine || activity.previewImage?.url) && (
+      {(presentation.changes.length > 0 ||
+        outputLine ||
+        savedOutput ||
+        activity.previewImage?.url) && (
         <div className="flex min-w-0 flex-col gap-[4px] pr-[12px] pb-[8px] pl-[40px] text-[12px] leading-[1.45]">
           {presentation.changes.length > 0 && (
             <span className="agent-run-plan-changes flex min-w-0 flex-col gap-[1px] border-l border-stroke pl-[8px] text-content-secondary">
@@ -867,6 +876,9 @@ const ActivityCard = memo(function ActivityCard({
             >
               {outputLine}
             </small>
+          ) : null}
+          {savedOutput ? (
+            <SavedToolOutputLink sessionId={outputSessionId} outputId={savedOutput} />
           ) : null}
           {activity.previewImage && activity.previewImage.url ? (
             <PreviewImage image={activity.previewImage} t={t} />

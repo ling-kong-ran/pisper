@@ -3,7 +3,7 @@
 // 分块建索引、搜索只回最相关的片段），代码独立实现。
 // 不用 SQLite：一个会话的存档有总量上限，搜索时在内存里给分块打分就够快；手机上没有 node:sqlite 也能用。
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readJson, writeJsonAtomic } from '../storage/json-file.mjs'
 import { queryTokens, searchTokens } from './memory/memory-tokenizer.mjs'
@@ -20,7 +20,13 @@ export const TOOL_OUTPUT_LIMITS = Object.freeze({
   readLines: 400,
   // 压缩后带回的存档清单。
   noteBytes: 2 * 1024,
+  // 存档只在当时有用：超过这么久的删掉。
+  maxAgeMs: 7 * 24 * 60 * 60 * 1000,
 })
+
+// 启动后等一会儿再扫（不占启动时间），之后每天一次。
+const SWEEP_DELAY_MS = 30_000
+const SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000
 
 const INDEX_VERSION = 1
 const FILE_MODE = 0o600
@@ -42,6 +48,12 @@ function prefixWithinBytes(text, maxBytes) {
 
 export function isSavedOutputId(value) {
   return typeof value === 'string' && ID_PATTERN.test(value)
+}
+
+// 工具结果里的存档编号（预览里的“saved as o3”），界面据此显示“查看完整输出”。
+export function savedOutputIdIn(text) {
+  const match = String(text || '').match(/\bsaved as (o[1-9]\d{0,6})\b/)
+  return match ? match[1] : ''
 }
 
 /**
@@ -140,10 +152,19 @@ function validEntry(entry) {
 }
 
 export class ToolOutputStore {
-  constructor({ dataDir, limits = TOOL_OUTPUT_LIMITS, now = () => Date.now() }) {
+  constructor({
+    dataDir,
+    limits = TOOL_OUTPUT_LIMITS,
+    now = () => Date.now(),
+    setTimer = setTimeout,
+    clearTimer = clearTimeout,
+  }) {
     this.root = join(dataDir, 'tool-outputs')
     this.limits = limits
     this.now = now
+    this.setTimer = setTimer
+    this.clearTimer = clearTimer
+    this.sweepTimer = null
     this.queues = new Map()
     this.chunkCache = new Map()
     this.cachedBytes = 0
@@ -168,9 +189,12 @@ export class ToolOutputStore {
     return join(this.sessionDir(sessionId), `${id}.txt`)
   }
 
-  // 同一会话的写入排队，编号和总量统计不会互相覆盖。
+  // 同一目录的写入排队，编号和总量统计不会互相覆盖；清理按目录排在同一条队里。
   serialize(sessionId, task) {
-    const key = this.owner(sessionId)
+    return this.serializeDir(this.sessionDir(sessionId), task)
+  }
+
+  serializeDir(key, task) {
     const previous = this.queues.get(key) || Promise.resolve()
     const current = previous.catch(() => {}).then(task)
     const settled = current.catch(() => {})
@@ -182,10 +206,13 @@ export class ToolOutputStore {
   }
 
   async loadIndex(sessionId) {
-    const data = await readJson(join(this.sessionDir(sessionId), 'index.json'), null).catch(
-      () => null,
-    )
-    if (data?.version !== INDEX_VERSION || !Array.isArray(data.outputs)) return emptyIndex()
+    return (await this.readIndex(this.sessionDir(sessionId))) || emptyIndex()
+  }
+
+  // 读不到或格式不对时返回 null。
+  async readIndex(dir) {
+    const data = await readJson(join(dir, 'index.json'), null).catch(() => null)
+    if (data?.version !== INDEX_VERSION || !Array.isArray(data.outputs)) return null
     const outputs = data.outputs.filter(validEntry)
     const highest = outputs.reduce((max, entry) => Math.max(max, Number(entry.id.slice(1))), 0)
     return { ...emptyIndex(), next: Math.max(Number(data.next) || 1, highest + 1), outputs }
@@ -251,7 +278,10 @@ export class ToolOutputStore {
   }
 
   forgetChunks(sessionId, id) {
-    const key = this.cacheKey(sessionId, id)
+    this.forgetCached(this.cacheKey(sessionId, id))
+  }
+
+  forgetCached(key) {
     const cached = this.chunkCache.get(key)
     if (!cached) return
     this.chunkCache.delete(key)
@@ -367,6 +397,65 @@ export class ToolOutputStore {
       size += byteLength(next) + 1
     }
     return { lines, total: outputs.length }
+  }
+
+  /**
+   * 删掉超过 maxAgeMs 的存档。索引留着（只剩编号计数）：会话里旧预览提到的 o1 不能被新存档复用，
+   * 否则模型会取回别的内容。索引读不到的目录按目录的修改时间整个删。返回删掉的存档数。
+   */
+  async sweep() {
+    let names = []
+    try {
+      names = await readdir(this.root)
+    } catch {
+      return 0
+    }
+    const cutoff = this.now() - this.limits.maxAgeMs
+    let removed = 0
+    for (const name of names) {
+      if (!/^[0-9a-f]{32}$/.test(name)) continue
+      const dir = join(this.root, name)
+      removed += await this.serializeDir(dir, async () => {
+        const index = await this.readIndex(dir)
+        if (!index) {
+          const info = await stat(dir).catch(() => null)
+          if (info && info.mtimeMs < cutoff) await rm(dir, { recursive: true, force: true })
+          return 0
+        }
+        const expired = index.outputs.filter((entry) => !(Date.parse(entry.savedAt) >= cutoff))
+        if (!expired.length) return 0
+        for (const entry of expired) {
+          this.forgetCached(`${dir}/${entry.id}`)
+          await unlink(join(dir, `${entry.id}.txt`)).catch(() => {})
+        }
+        const gone = new Set(expired.map((entry) => entry.id))
+        index.outputs = index.outputs.filter((entry) => !gone.has(entry.id))
+        await writeJsonAtomic(join(dir, 'index.json'), index, { mode: FILE_MODE })
+        return expired.length
+      })
+    }
+    return removed
+  }
+
+  // 定时清理：启动后稍等一会儿扫一次，之后每天一次。不阻塞进程退出。
+  startSweeping() {
+    if (this.sweepTimer) return
+    const run = (delay) => {
+      this.sweepTimer = this.setTimer(() => {
+        void this.sweep()
+          .catch(() => 0)
+          .finally(() => {
+            if (this.sweepTimer) run(SWEEP_INTERVAL_MS)
+          })
+      }, delay)
+      this.sweepTimer?.unref?.()
+    }
+    run(SWEEP_DELAY_MS)
+  }
+
+  stopSweeping() {
+    if (this.sweepTimer) this.clearTimer(this.sweepTimer)
+    this.sweepTimer = null
   }
 
   // 删会话时一起删；排在还没写完的存档后面，删完不会再被写回来。

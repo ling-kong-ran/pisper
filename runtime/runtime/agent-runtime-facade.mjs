@@ -414,6 +414,34 @@ export class AgentRuntimeFacade {
     return this.sideChats ? this.sideChats.deleteWithChildren(id, remove) : remove()
   }
 
+  // 存档的大块工具输出（界面“查看完整输出”）：只读这个会话（含它的子代理）存的；
+  // 界面显示最多 maxBytes，下载给整份。
+  async getSavedToolOutput(sessionId, outputId, { maxBytes = Infinity } = {}) {
+    const entry = await this.toolOutputs?.entry(String(sessionId || ''), String(outputId || ''))
+    if (!entry) throw pisperError('not_found', 'file')
+    const text = await this.toolOutputs.text(sessionId, entry.id).catch(() => null)
+    if (text === null) throw pisperError('not_found', 'file')
+    const buffer = Buffer.from(text, 'utf8')
+    const partial = buffer.length > maxBytes
+    return {
+      id: entry.id,
+      tool: entry.tool,
+      label: entry.label,
+      bytes: entry.bytes,
+      lines: entry.lines,
+      // 存档时就超过单份上限，只存了开头。
+      truncated: entry.truncated,
+      savedAt: entry.savedAt,
+      partial,
+      text: partial
+        ? buffer
+            .subarray(0, maxBytes)
+            .toString('utf8')
+            .replace(/\uFFFD$/, '')
+        : text,
+    }
+  }
+
   // 会话的原文（L0）跟着会话一起删。手机冷启动时记忆可能还没好，等好了再删；
   // 这一步失败不能影响删除会话本身。
   forgetSessionEpisodes(id) {
@@ -3272,6 +3300,7 @@ export class AgentRuntimeFacade {
     this.sessionCards?.dispose()
     await this.memoryCapture.dispose()
     this.auxiliaryTitles?.dispose()
+    this.toolOutputs?.stopSweeping()
     if (this.sessionRuntimeSweepTimer) clearInterval(this.sessionRuntimeSweepTimer)
     this.sessionRuntimeSweepTimer = null
     await this.sessionTrash?.tail

@@ -31,7 +31,7 @@ import {
   type AgentTranscript,
   type SessionAgent,
 } from './session-agents'
-import { TranscriptMetaContext } from './session-workspace-context'
+import { ToolOutputSessionContext, TranscriptMetaContext } from './session-workspace-context'
 import {
   SUBAGENT_STATUS_GLYPH,
   subagentActivityText,
@@ -293,28 +293,31 @@ export function SubagentPane({ sessionId, sheet = false }: { sessionId: string; 
   else
     body = (
       <TranscriptMetaContext.Provider value={meta}>
-        {transcript.omitted > 0 && (
-          <p className="m-0 shrink-0 px-3 pt-2 text-xs text-content-muted">
-            {t('board:subagent.omitted', { count: transcript.omitted })}
-          </p>
-        )}
-        <FocusTranscript
-          sessionId={`${sessionId}:agent:${agent.id}`}
-          messages={messages}
-          transcriptLoadState="ready"
-          emptyState={
-            <InlineEmptyState compact icon={Bot} title={t('board:subagent.noMessages')} />
-          }
-          activityFeed={liveRun?.activityFeed ?? NO_ACTIVITY}
-          tools={liveRun?.tools ?? NO_ACTIVITY}
-          thinkingText={liveRun?.thinkingText}
-          runStartedAt={liveRun?.startedAt ?? null}
-          lastActivityAt={liveRun?.lastActivityAt ?? null}
-          // 子代理还在跑：按进行中的回复画（跟到底部、工具组写“运行中”）。
-          streaming={transcript.active}
-          readOnly
-          onRetryLastTurn={() => {}}
-        />
+        {/* 子代理存的工具输出在父会话名下。 */}
+        <ToolOutputSessionContext.Provider value={sessionId}>
+          {transcript.omitted > 0 && (
+            <p className="m-0 shrink-0 px-3 pt-2 text-xs text-content-muted">
+              {t('board:subagent.omitted', { count: transcript.omitted })}
+            </p>
+          )}
+          <FocusTranscript
+            sessionId={`${sessionId}:agent:${agent.id}`}
+            messages={messages}
+            transcriptLoadState="ready"
+            emptyState={
+              <InlineEmptyState compact icon={Bot} title={t('board:subagent.noMessages')} />
+            }
+            activityFeed={liveRun?.activityFeed ?? NO_ACTIVITY}
+            tools={liveRun?.tools ?? NO_ACTIVITY}
+            thinkingText={liveRun?.thinkingText}
+            runStartedAt={liveRun?.startedAt ?? null}
+            lastActivityAt={liveRun?.lastActivityAt ?? null}
+            // 子代理还在跑：按进行中的回复画（跟到底部、工具组写“运行中”）。
+            streaming={transcript.active}
+            readOnly
+            onRetryLastTurn={() => {}}
+          />
+        </ToolOutputSessionContext.Provider>
       </TranscriptMetaContext.Provider>
     )
 

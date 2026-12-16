@@ -170,3 +170,43 @@ test('computer use tool activities render localized labels and live preview imag
   })
   assert.ok(doneHtml.includes(t('chat:agentRunActivity.interfaceActionCompleted')))
 })
+
+test('a tool whose result was saved whole offers its full output inside a session', async () => {
+  const { ToolOutputSessionContext } =
+    await import('../../src/features/chat/session-workspace-context.ts')
+  const activity = {
+    type: 'tool',
+    name: 'call_tool',
+    status: 'done',
+    args: { name: 'mcp__crm__list' },
+    savedOutput: 'o3',
+  }
+  const inSession = renderToStaticMarkup(
+    React.createElement(
+      ToolOutputSessionContext.Provider,
+      { value: 'session-1' },
+      React.createElement(AgentRunActivity, { activityFeed: [activity] }),
+    ),
+  )
+  assert.ok(inSession.includes(t('chat:agentRunActivity.savedOutputView')))
+  // 弹窗的标题和说明行把参数填进去（这套翻译用单花括号）。
+  assert.equal(t('chat:agentRunActivity.savedOutputTitle', { id: 'o3' }), '完整输出 · o3')
+  assert.equal(
+    t('chat:agentRunActivity.savedOutputMeta', { tool: 'bash: seq', lines: 9, size: '1 KB' }),
+    'bash: seq · 9 行 · 1 KB',
+  )
+  // 没有会话（只读预览等）时不给按钮；没有存档的工具也不给。
+  assert.ok(
+    !render({ activityFeed: [activity] }).includes(t('chat:agentRunActivity.savedOutputView')),
+  )
+  const plain = renderToStaticMarkup(
+    React.createElement(
+      ToolOutputSessionContext.Provider,
+      { value: 'session-1' },
+      React.createElement(AgentRunActivity, {
+        activityFeed: [{ ...activity, savedOutput: undefined }],
+      }),
+    ),
+  )
+  assert.ok(!plain.includes(t('chat:agentRunActivity.savedOutputView')))
+})

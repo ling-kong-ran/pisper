@@ -24,6 +24,17 @@ import { parseContextBreakdown } from './context-breakdown'
 import type { CompactionPreference, CompactionPreferenceInput } from './compaction-threshold'
 
 export type ApiRecord = EntityRecord
+export type SavedToolOutput = {
+  id: string
+  tool: string
+  label: string
+  bytes: number
+  lines: number
+  truncated: boolean
+  partial: boolean
+  savedAt: string
+  text: string
+}
 export type QueuedInputResponse = ApiRecord & {
   inputId?: string | null
   queueRevision?: number
@@ -656,6 +667,19 @@ export const chatApi = {
 
   startQueuedSession: (sessionId: string) =>
     requestJson<ApiRecord>(`${sessionPath(sessionId)}/queue/start`, { method: 'POST', data: {} }),
+
+  // 存档的大块工具输出：界面最多拿 1MB（partial 表示还有），下载给整份。
+  savedToolOutput: (sessionId: string, outputId: string, signal?: AbortSignal) =>
+    requestJson<SavedToolOutput>(
+      `${sessionPath(sessionId)}/tool-outputs/${encodeURIComponent(outputId)}`,
+      { signal },
+    ),
+
+  downloadSavedToolOutput: (sessionId: string, outputId: string) =>
+    requestBlob(
+      `${sessionPath(sessionId)}/tool-outputs/${encodeURIComponent(outputId)}?download=1`,
+      { timeout: 60_000 },
+    ),
 
   // 会话导出 Markdown（A9，能力 sessionExport）：附件下载，文件名在 Content-Disposition 里。
   exportSessionMarkdown: (sessionId: string, language: string) =>

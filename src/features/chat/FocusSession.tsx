@@ -4,6 +4,7 @@ import { SessionRouteLeading } from './session-route-chrome'
 import {
   SessionInspectorContext,
   SessionPageChromeContext,
+  ToolOutputSessionContext,
   TranscriptMetaContext,
 } from './session-workspace-context'
 import { SessionPageHeader } from './SessionPageHeader'
@@ -1249,13 +1250,15 @@ export const FocusSession = memo(function FocusSession({
         >
           <AgentJobsContext.Provider value={agentJobs}>
             <SessionSubagentsContext.Provider value={subagents}>
-              {transcriptMeta ? (
-                <TranscriptMetaContext.Provider value={transcriptMeta}>
-                  {transcriptBlock}
-                </TranscriptMetaContext.Provider>
-              ) : (
-                transcriptBlock
-              )}
+              <ToolOutputSessionContext.Provider value={session.id}>
+                {transcriptMeta ? (
+                  <TranscriptMetaContext.Provider value={transcriptMeta}>
+                    {transcriptBlock}
+                  </TranscriptMetaContext.Provider>
+                ) : (
+                  transcriptBlock
+                )}
+              </ToolOutputSessionContext.Provider>
             </SessionSubagentsContext.Provider>
           </AgentJobsContext.Provider>
         </div>

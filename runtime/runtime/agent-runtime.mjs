@@ -145,7 +145,7 @@ import { createToolDiscoveryTool, TOOL_DISCOVERY_NAME } from '../tools/app/tool-
 import { TOOL_GATEWAY_NAME } from '../tools/app/tool-gateway.mjs'
 import { createPisperBashTool } from '../tools/host-bash.mjs'
 import { pisperToolOutputBudgetExtension } from '../tools/tool-output-budget.mjs'
-import { ToolOutputStore } from '../services/tool-output-store.mjs'
+import { ToolOutputStore, savedOutputIdIn } from '../services/tool-output-store.mjs'
 import { createSavedOutputTool } from '../tools/app/saved-output.mjs'
 import { SshMachineService } from '../services/ssh-machine-service.mjs'
 import {
@@ -1160,6 +1160,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       await attempt('multiAgents', () => this.multiAgents.init(), {
         files: ['pisper-agents.json'],
       })
+    // 超过 7 天的工具输出存档：启动后稍等再清，之后每天一次，不占启动时间。
+    this.toolOutputs.startSweeping()
     if (features.goals && features.multiAgent)
       await attempt('teamWorkflows', () => this.teamWorkflows.init({ pauseActive: true }), {
         files: ['pisper-teams.json'],
@@ -3378,8 +3380,14 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
           ? resultOutput || textFromContent(event.result?.content) || 'Tool failed.'
           : ''
         const completedTool = live.tools.find((item) => item.id === event.toolCallId)
-        const outputPatch =
-          event.toolName === 'bash' ? { output: resultOutput || completedTool?.output || '' } : {}
+        const savedOutput = savedOutputIdIn(textFromContent(event.result?.content))
+        const outputPatch = {
+          ...(event.toolName === 'bash'
+            ? { output: resultOutput || completedTool?.output || '' }
+            : {}),
+          // 结果太大、整份存了档：界面据此给“查看完整输出”。
+          ...(savedOutput ? { savedOutput } : {}),
+        }
         const resultDetails = event.result?.details
         const resultAgent = multiAgentResultAgent(event.toolName, resultDetails)
         const toolFinishedAt = live.lastActivityAt

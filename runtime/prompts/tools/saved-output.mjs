@@ -32,7 +32,7 @@ export const SAVED_OUTPUT = Object.freeze({
     ].join('\n'),
   none: 'No tool output has been saved in this chat yet.',
   missing: (id) =>
-    `No saved output ${id} in this chat. Call saved_output without arguments to list them.`,
+    `No saved output ${id} in this chat (saved outputs are deleted after 7 days). Call saved_output without arguments to list them.`,
   offsetNeedsSource: 'Give source together with offset.',
   listed: 'Saved tool outputs in this chat, oldest first:',
   noMatch: (query) => `No part matches "${query}".`,

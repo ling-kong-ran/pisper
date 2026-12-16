@@ -15,6 +15,7 @@ import { parseSessionMessageTag } from '../services/workspace-coordination.mjs'
 import { isBotBriefMessage } from '../services/bots/bot-proactive.mjs'
 import { isBotCommandResultMessage } from './bot-background-commands.mjs'
 import { isOutputLimitContinuationMessage } from './output-limit-continuation.mjs'
+import { savedOutputIdIn } from '../services/tool-output-store.mjs'
 import { projectStoredTeam } from '../services/team-workflow.mjs'
 import { PLAN_ALL_TOOL_NAMES } from '../tools/app/plan.mjs'
 import { attachGeneratedAssets } from '../services/session-assets.mjs'
@@ -279,13 +280,17 @@ export function serializeTranscriptMessages(messages, resolveImageUrl = null, en
       const tool = tools.get(message.toolCallId)
       if (!tool) continue
       const finishedAt = serializedTimestamp(message.timestamp)
-      const output = textFromContent(message.content).slice(-MAX_LIVE_THINKING_CHARS)
+      const fullText = textFromContent(message.content)
+      const output = fullText.slice(-MAX_LIVE_THINKING_CHARS)
+      const savedOutput = savedOutputIdIn(fullText)
       Object.assign(tool, {
         status: message.isError ? 'error' : 'done',
         message: message.isError ? output.replace(/\s+/g, ' ').trim().slice(0, 180) : '',
         updatedAt: finishedAt || tool.updatedAt,
         finishedAt,
         ...(tool.name === 'bash' ? { output } : {}),
+        // 结果太大、整份存了档：界面据此给“查看完整输出”。
+        ...(savedOutput ? { savedOutput } : {}),
       })
       lastActivityAt = finishedAt || lastActivityAt
       continue

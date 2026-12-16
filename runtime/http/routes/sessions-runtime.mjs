@@ -877,6 +877,31 @@ const routes = [
       })
     },
   },
+  // 存档的大块工具输出（工具行的“查看完整输出”）：默认 JSON，界面显示最多 1MB；download=1 时整份作为文本附件。
+  {
+    method: 'GET',
+    path: '/api/sessions/:sessionId/tool-outputs/:outputId',
+    async handler({ runtime, params, url, res, json }) {
+      if (url.searchParams.get('download') !== '1') {
+        json(
+          200,
+          await runtime.getSavedToolOutput(params.sessionId, params.outputId, {
+            maxBytes: 1024 * 1024,
+          }),
+        )
+        return
+      }
+      const saved = await runtime.getSavedToolOutput(params.sessionId, params.outputId)
+      const body = Buffer.from(saved.text.toWellFormed(), 'utf8')
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Length': body.length,
+        'Content-Disposition': `attachment; filename="${saved.id}.txt"`,
+        'Cache-Control': 'no-store',
+      })
+      res.end(body)
+    },
+  },
   // 只读查看会话派出的某个子 agent 的过程（检查器的“子代理”标签，运行中按需轮询）。
   {
     method: 'GET',
