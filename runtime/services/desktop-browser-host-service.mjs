@@ -42,6 +42,10 @@ export class DesktopBrowserHostService extends DesktopHostChannel {
         text: input.text,
         submit: input.submit === true,
         waitMs: input.waitMs,
+        direction: input.direction,
+        amount: input.amount,
+        keys: input.keys,
+        state: input.state,
       },
       signal,
     )
@@ -85,6 +89,19 @@ export class DesktopBrowserHostService extends DesktopHostChannel {
         submitted: input.submit === true,
         ...pageResult(record),
       }
+    if (action === 'scroll')
+      return {
+        action,
+        selector: input.selector,
+        ...(input.direction
+          ? { scrolled: Math.round(Number(record.scrolled) || 0), atEnd: record.atEnd === true }
+          : {}),
+        ...pageResult(record),
+      }
+    if (action === 'key')
+      return { action, keys: input.keys, selector: input.selector, ...pageResult(record) }
+    if (action === 'wait' && input.selector)
+      return { action, selector: input.selector, state: input.state, ...pageResult(record) }
     if (action === 'wait')
       return { action, waitMs: Number(record.waitMs) || 0, ...pageResult(record) }
     return { action, ...pageResult(record) }

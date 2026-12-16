@@ -80,7 +80,7 @@
   "toolLabels.writeCapability": "Create and overwrite files",
   "toolLabels.shellCapability": "Run commands, builds, and tests",
   "toolLabels.webSearchCapability": "Send search terms and return titles, links, summaries, and dates without modifying web pages",
-  "toolLabels.browserControlCapability": "Navigate, inspect, click, type, wait, capture screenshots, and close the browser without arbitrary JavaScript",
+  "toolLabels.browserControlCapability": "Navigate, inspect, click, type, choose options, scroll, press keys, wait, capture screenshots, and close the browser without arbitrary JavaScript",
   "toolLabels.visualGenerationCapability": "Use visual models to generate or edit images and generate videos, then write output files",
   "toolLabels.skillCreateCapability": "Validate and atomically create a new SKILL.md without overwriting existing content",
   "toolLabels.pluginCreateCapability": "Create plugin source without overwriting files, run the standard preflight checks, and install all declared tools",

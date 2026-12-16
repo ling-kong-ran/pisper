@@ -172,6 +172,105 @@ return done({ ...pageInfo() });
   )
 }
 
+// 与 Runtime 无头浏览器的 scrollInPage 同一套算法：沿着元素往上找能朝这个方向滚的容器；
+// 没给元素时先滚页面，页面不能滚再找视口中间的容器。每次滚一屏的八成，留一点上下文。
+export function scrollScript(selector: string, direction: string, amount: number) {
+  return pageScript(
+    { selector, direction, amount },
+    `
+const vertical = args.direction === 'up' || args.direction === 'down';
+const sign = args.direction === 'up' || args.direction === 'left' ? -1 : 1;
+const root = document.scrollingElement || document.documentElement;
+const canScroll = (node) => {
+  const room = vertical ? node.scrollHeight - node.clientHeight : node.scrollWidth - node.clientWidth;
+  if (room <= 1) return false;
+  if (node === root) return true;
+  return /auto|scroll|overlay/.test(getComputedStyle(node)[vertical ? 'overflowY' : 'overflowX']);
+};
+const container = (node) => {
+  for (; node && node.nodeType === 1; node = node.parentElement) if (canScroll(node)) return node;
+  return null;
+};
+let target;
+if (args.selector) {
+  const element = find(args.selector);
+  if (!element) throw new Error('No element matches ' + args.selector);
+  target = container(element);
+} else {
+  target = canScroll(root) ? root : container(document.elementFromPoint(innerWidth / 2, innerHeight / 2));
+}
+target = target || root;
+const size = vertical ? target.clientHeight : target.clientWidth;
+const before = vertical ? target.scrollTop : target.scrollLeft;
+const step = Math.max(40, Math.round(size * 0.8));
+target.scrollBy({ [vertical ? 'top' : 'left']: sign * args.amount * step, behavior: 'instant' });
+const after = vertical ? target.scrollTop : target.scrollLeft;
+const end = (vertical ? target.scrollHeight : target.scrollWidth) - size;
+return done({ ...pageInfo(), scrolled: Math.round(after - before), atEnd: sign > 0 ? after >= end - 2 : after <= 0 });
+`,
+  )
+}
+
+// 网页里发出的按键事件浏览器不执行默认动作（提交、切焦点、输入字符），常用的几个在这里补上。
+// keys 已由 Runtime 统一成 Playwright 的键名，例如 Enter、Control+A。
+export function keyScript(selector: string, keys: string) {
+  return pageScript(
+    { selector, keys },
+    `
+const parts = args.keys === '+' ? ['+'] : args.keys.split('+');
+const name = parts[parts.length - 1];
+const modifiers = new Set(parts.slice(0, -1));
+const key = name === 'Space' ? ' ' : name;
+const codes = { Enter: 13, Tab: 9, Escape: 27, Space: 32, Backspace: 8, Delete: 46, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
+const keyCode = codes[name] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+const code = key.length === 1 ? (/[a-z]/i.test(key) ? 'Key' + key.toUpperCase() : /[0-9]/.test(key) ? 'Digit' + key : '') : name;
+let target = document.activeElement;
+if (args.selector) {
+  target = find(args.selector);
+  if (!target) throw new Error('No element matches ' + args.selector);
+  if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+}
+target = target || document.body;
+const init = { key, code, keyCode, which: keyCode, ctrlKey: modifiers.has('Control'), shiftKey: modifiers.has('Shift'), altKey: modifiers.has('Alt'), metaKey: modifiers.has('Meta'), bubbles: true, cancelable: true, composed: true };
+const allowed = target.dispatchEvent(new KeyboardEvent('keydown', init));
+const plain = !init.ctrlKey && !init.metaKey && !init.altKey;
+if (allowed && plain && (key.length === 1 || name === 'Enter')) target.dispatchEvent(new KeyboardEvent('keypress', init));
+target.dispatchEvent(new KeyboardEvent('keyup', init));
+const editable = target.isContentEditable || ((target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') && !target.disabled && !target.readOnly);
+const button = target.matches('button, summary, [role="button"], input[type="button"], input[type="submit"], input[type="reset"]');
+const toggle = target.matches('input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="switch"]');
+if (allowed && plain) {
+  if (name === 'Enter' && (button || target.matches('a[href], [role="link"]'))) target.click();
+  else if (name === 'Space' && (button || toggle)) target.click();
+  else if (name === 'Enter' && target.tagName === 'TEXTAREA') document.execCommand('insertText', false, '\\n');
+  else if (name === 'Enter' && target.tagName === 'INPUT' && !toggle && target.form && typeof target.form.requestSubmit === 'function') target.form.requestSubmit();
+  else if (name === 'Tab') {
+    const focusable = [...document.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex], [contenteditable="true"]')].filter((element) => !element.disabled && element.tabIndex >= 0 && isVisible(element));
+    if (focusable.length) {
+      const index = focusable.indexOf(target);
+      const next = index < 0 ? 0 : (index + (init.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
+      focusable[next].focus();
+    }
+  } else if (editable && !init.shiftKey && name === 'Backspace') document.execCommand('delete');
+  else if (editable && name === 'Delete') document.execCommand('forwardDelete');
+  else if (editable && key.length === 1) document.execCommand('insertText', false, key);
+}
+return done({ ...pageInfo() });
+`,
+  )
+}
+
+// 只看元素在不在、看不看得见，不滚动也不移指针：等待期间页面要保持原样。
+export function presenceScript(selector: string) {
+  return pageScript(
+    { selector },
+    `
+const element = find(args.selector);
+return done({ visible: Boolean(element && isVisible(element)) });
+`,
+  )
+}
+
 // 指针和光效。每次都能重复调用：导航后是新文档，覆盖层要重新建。
 export function ensureOverlayScript({ x, y, label }: { x: number; y: number; label: string }) {
   return pageScript(

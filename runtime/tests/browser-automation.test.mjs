@@ -107,3 +107,40 @@ test('open without a URL inspects the current page; a missing headless tab does 
   headless.launchPlaywright = () => assert.fail('unexpected headless launch')
   await assert.rejects(headless.execute('s', { action: 'inspect' }), /No page is open/)
 })
+
+test('scroll, key and wait are checked once and reach either browser in the same shape', async () => {
+  const commands = []
+  const service = new BrowserAutomationService({
+    idleTimeoutMs: 0,
+    driver: { execute: (_session, command) => (commands.push(command), { ok: true }) },
+  })
+  const sent = async (input) => {
+    await service.execute('s', input)
+    return commands.at(-1)
+  }
+
+  // 不给方向就往下滚一屏；只给元素是把它滚进视口；屏数有上限。
+  assert.deepEqual(
+    (({ direction, amount }) => ({ direction, amount }))(await sent({ action: 'scroll' })),
+    { direction: 'down', amount: 1 },
+  )
+  const toElement = await sent({ action: 'scroll', selector: ' #more ' })
+  assert.equal(toElement.selector, '#more')
+  assert.equal(toElement.direction, undefined)
+  assert.equal((await sent({ action: 'scroll', direction: 'up', amount: 99 })).amount, 10)
+  assert.equal((await sent({ action: 'scroll', direction: 'sideways' })).direction, 'down')
+
+  // computer_use 的写法也认，统一成 Playwright 的键名。
+  assert.equal((await sent({ action: 'key', keys: 'esc' })).keys, 'Escape')
+  assert.equal((await sent({ action: 'key', keys: 'ctrl+shift+K' })).keys, 'Control+Shift+K')
+  assert.equal((await sent({ action: 'key', keys: 'cmd + a' })).keys, 'Meta+a')
+  assert.equal((await sent({ action: 'key', keys: 'f5' })).keys, 'F5')
+  assert.equal((await sent({ action: 'key', keys: '+' })).keys, '+')
+  for (const keys of ['', 'Hyper+x', 'a+b', 'Control+', 'ctrl+alt+shift+meta+x', '中'])
+    await assert.rejects(service.execute('s', { action: 'key', keys }), /Unsupported key/)
+
+  const waiting = await sent({ action: 'wait', selector: '#done', state: 'hidden' })
+  assert.deepEqual([waiting.selector, waiting.state], ['#done', 'hidden'])
+  assert.equal((await sent({ action: 'wait', selector: '#done', state: 'gone' })).state, 'visible')
+  assert.equal((await sent({ action: 'wait', selector: '', state: 'hidden' })).state, undefined)
+})

@@ -103,6 +103,131 @@ test('commands go to the connected desktop front end and results come back trimm
   assert.equal(snapshot.elements[0].disabled, false)
 })
 
+test('scroll, key and wait results from the desktop are trimmed to known fields', async () => {
+  const { host, lastCommand } = connectedHost()
+  const scrolling = host.execute('s', { action: 'scroll', direction: 'down', amount: 2 })
+  assert.deepEqual(
+    (({ action, direction, amount }) => ({ action, direction, amount }))(lastCommand()),
+    { action: 'scroll', direction: 'down', amount: 2 },
+  )
+  host.settle(lastCommand().requestId, {
+    ok: true,
+    result: { url: 'https://a.example/', scrolled: '480.4', atEnd: 'yes', extra: 1 },
+  })
+  const scrolled = await scrolling
+  assert.equal(scrolled.scrolled, 480)
+  assert.equal(scrolled.atEnd, false)
+  assert.equal('extra' in scrolled, false)
+
+  // 只是把元素滚进视口时没有滚动距离可报。
+  const intoView = host.execute('s', { action: 'scroll', selector: '#more' })
+  host.settle(lastCommand().requestId, { ok: true, result: { scrolled: 10 } })
+  assert.equal('scrolled' in (await intoView), false)
+
+  const pressing = host.execute('s', { action: 'key', keys: 'Escape' })
+  assert.equal(lastCommand().keys, 'Escape')
+  host.settle(lastCommand().requestId, { ok: true, result: {} })
+  assert.equal((await pressing).keys, 'Escape')
+
+  const waiting = host.execute('s', { action: 'wait', selector: '#done', state: 'hidden' })
+  assert.equal(lastCommand().state, 'hidden')
+  host.settle(lastCommand().requestId, { ok: true, result: { waitMs: 99 } })
+  assert.deepEqual(
+    (({ selector, state, waitMs }) => ({ selector, state, waitMs }))(await waiting),
+    { selector: '#done', state: 'hidden', waitMs: undefined },
+  )
+})
+
+test('every page script the desktop runs is valid JavaScript, whatever the arguments', async () => {
+  const scripts = await import('../../src/features/chat/agent-browser-scripts.ts')
+  const tricky = 'a\'b"c`d\n${x}</script>'
+  const built = [
+    scripts.loadStateScript(),
+    scripts.inspectScript({ maxElements: 1, maxText: 1 }),
+    scripts.locateScript(tricky),
+    scripts.clickScript(tricky),
+    scripts.typeScript(tricky, tricky, true),
+    scripts.scrollScript(tricky, 'down', 2),
+    scripts.keyScript(tricky, 'Control+Shift+K'),
+    scripts.presenceScript(tricky),
+    scripts.ensureOverlayScript({ x: 1, y: 2, label: tricky }),
+    scripts.moveCursorScript(1, 2, 3),
+    scripts.clickEffectScript(1, 2),
+    scripts.overlayVisibleScript(false),
+    scripts.removeOverlayScript(),
+  ]
+  for (const script of built) assert.doesNotThrow(() => new Function(`return ${script}`), script)
+})
+
+test('the desktop front end scrolls, presses keys and waits for elements on the agent tab', async (t) => {
+  const { createAgentBrowserHost } = await import('../../src/features/chat/agent-browser-host.ts')
+  const { attachedNativeBrowsers } = await import('../../src/features/chat/useNativeBrowser.ts')
+  const { useContextPagesStore } =
+    await import('../../src/features/chat/session-context-pages-store.ts')
+  const store = useContextPagesStore.getState()
+  const url = 'https://example.com/list'
+  store.update('w', 'browser', { type: 'browser', id: 'page-1', url })
+  attachedNativeBrowsers.set('view-w', { sessionId: 'w', pageId: 'page-1', noteUrl() {} })
+  const scripts = []
+  let visibleAfter = 2
+  let reported
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    reported = JSON.parse(options.body)
+    return new Response()
+  })
+  const host = createAgentBrowserHost(
+    {
+      evaluate: async (_id, script) => {
+        scripts.push(script)
+        if (script.includes('const element = find(args.selector);\nreturn done({ visible'))
+          return JSON.stringify({ ok: true, visible: --visibleAfter <= 0 })
+        if (script.includes('scrollBy'))
+          return JSON.stringify({ ok: true, url, scrolled: 480, atEnd: false })
+        return JSON.stringify({ ok: true, ready: true, found: true, x: 1, y: 1, url, title: 'L' })
+      },
+      close: async () => {},
+    },
+    () => 'Agent',
+  )
+  try {
+    await host.enqueue({ sessionId: 'w', requestId: 'i', action: 'inspect' })
+    await host.enqueue({
+      sessionId: 'w',
+      requestId: 's',
+      action: 'scroll',
+      direction: 'down',
+      amount: 2,
+    })
+    assert.equal(reported.ok, true)
+    assert.deepEqual([reported.result.scrolled, reported.result.atEnd], [480, false])
+    assert.ok(scripts.some((script) => script.includes('"direction":"down","amount":2')))
+
+    await host.enqueue({ sessionId: 'w', requestId: 'k', action: 'key', keys: 'Escape' })
+    assert.equal(reported.ok, true)
+    assert.ok(scripts.some((script) => script.includes('"keys":"Escape"')))
+
+    await host.enqueue({ sessionId: 'w', requestId: 'v', action: 'wait', selector: '#later' })
+    assert.equal(reported.ok, true)
+    assert.equal(visibleAfter, 0)
+
+    // 一直没出现：按给的时间放弃，报清楚在等什么。
+    await host.enqueue({
+      sessionId: 'w',
+      requestId: 'h',
+      action: 'wait',
+      selector: '#later',
+      state: 'hidden',
+      waitMs: 300,
+    })
+    assert.equal(reported.ok, false)
+    assert.match(reported.error, /Timed out after 300 ms waiting for #later to be hidden/)
+  } finally {
+    host.dispose()
+    attachedNativeBrowsers.clear()
+    store.forget('w')
+  }
+})
+
 test('a failed, unknown or late result cannot confuse a request', async () => {
   const { host, lastCommand } = connectedHost()
   const clicking = host.execute('s', { action: 'click', selector: '#go' })

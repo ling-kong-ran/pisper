@@ -30,6 +30,139 @@ function safeSelector(value) {
   return selector
 }
 
+function optionalSelector(value) {
+  return value === undefined || value === '' ? undefined : safeSelector(value)
+}
+
+function boundedWait(value, fallback) {
+  return Math.min(15_000, Math.max(0, Number(value) || fallback))
+}
+
+const SCROLL_DIRECTIONS = new Set(['up', 'down', 'left', 'right'])
+const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta'])
+// 也收 computer_use 的写法（ctrl+s、esc），统一成 Playwright 的键名，桌面端按同一套名字发事件。
+const KEY_NAMES = new Map(
+  Object.entries({
+    ctrl: 'Control',
+    control: 'Control',
+    shift: 'Shift',
+    alt: 'Alt',
+    option: 'Alt',
+    meta: 'Meta',
+    cmd: 'Meta',
+    command: 'Meta',
+    win: 'Meta',
+    enter: 'Enter',
+    return: 'Enter',
+    tab: 'Tab',
+    esc: 'Escape',
+    escape: 'Escape',
+    space: 'Space',
+    backspace: 'Backspace',
+    delete: 'Delete',
+    home: 'Home',
+    end: 'End',
+    pageup: 'PageUp',
+    pagedown: 'PageDown',
+    up: 'ArrowUp',
+    down: 'ArrowDown',
+    left: 'ArrowLeft',
+    right: 'ArrowRight',
+    arrowup: 'ArrowUp',
+    arrowdown: 'ArrowDown',
+    arrowleft: 'ArrowLeft',
+    arrowright: 'ArrowRight',
+  }),
+)
+
+function keyName(part) {
+  const known = KEY_NAMES.get(part.toLowerCase())
+  if (known) return known
+  if (/^f(?:[1-9]|1[0-2])$/i.test(part)) return part.toUpperCase()
+  return /^[\x21-\x7e]$/.test(part) ? part : null
+}
+
+// 按键：一个键加最多三个修饰键，例如 Enter、Control+A。
+function safeKeys(value) {
+  const raw = String(value || '').trim()
+  // 单独一个 "+" 也是键。
+  const parts = raw === '+' ? ['+'] : raw.split('+').map((part) => part.trim())
+  const names = parts.map((part) => (part ? keyName(part) : null))
+  const key = names.at(-1)
+  const modifiers = names.slice(0, -1)
+  if (!key || names.length > 4 || modifiers.some((name) => !MODIFIER_KEYS.has(name)))
+    throw new Error(
+      `Unsupported key: ${raw.slice(0, 60) || '(empty)'}. Use a key name such as Enter, Escape, Tab, ArrowDown or Control+A.`,
+    )
+  return [...new Set(modifiers), key].join('+')
+}
+
+// 各动作的参数在这里统一校验，桌面端和无头浏览器拿到的是同一份。
+function actionInput(action, input) {
+  if (action === 'open') return { url: safeUrl(input.url) }
+  if (action === 'click') return { selector: safeSelector(input.selector) }
+  if (action === 'type')
+    return {
+      selector: safeSelector(input.selector),
+      text: String(input.text || '').slice(0, 5_000),
+    }
+  if (action === 'scroll') {
+    const selector = optionalSelector(input.selector)
+    const direction = SCROLL_DIRECTIONS.has(input.direction)
+      ? input.direction
+      : selector
+        ? undefined
+        : 'down'
+    return {
+      selector,
+      direction,
+      amount: Math.min(10, Math.max(1, Math.round(Number(input.amount) || 1))),
+    }
+  }
+  if (action === 'key')
+    return { selector: optionalSelector(input.selector), keys: safeKeys(input.keys) }
+  if (action === 'wait') {
+    const selector = optionalSelector(input.selector)
+    return selector
+      ? { selector, state: input.state === 'hidden' ? 'hidden' : 'visible' }
+      : { selector: undefined, state: undefined }
+  }
+  return {}
+}
+
+// 在网页里执行：沿着元素往上找能朝这个方向滚的容器，没给元素时先滚页面，页面不能滚再找视口中间的容器。
+// 每次滚动一屏的八成，留一点上下文。桌面端的 scrollScript 是同一套算法。
+function scrollInPage(element, { direction, amount, fromPage }) {
+  const vertical = direction === 'up' || direction === 'down'
+  const sign = direction === 'up' || direction === 'left' ? -1 : 1
+  const root = document.scrollingElement || document.documentElement
+  const canScroll = (node) => {
+    const room = vertical
+      ? node.scrollHeight - node.clientHeight
+      : node.scrollWidth - node.clientWidth
+    if (room <= 1) return false
+    if (node === root) return true
+    return /auto|scroll|overlay/.test(getComputedStyle(node)[vertical ? 'overflowY' : 'overflowX'])
+  }
+  const container = (node) => {
+    for (; node && node.nodeType === 1; node = node.parentElement) if (canScroll(node)) return node
+    return null
+  }
+  const target =
+    (fromPage
+      ? canScroll(root)
+        ? root
+        : container(document.elementFromPoint(innerWidth / 2, innerHeight / 2))
+      : container(element)) || root
+  const size = vertical ? target.clientHeight : target.clientWidth
+  const before = vertical ? target.scrollTop : target.scrollLeft
+  const step = Math.max(40, Math.round(size * 0.8))
+  target.scrollBy({ [vertical ? 'top' : 'left']: sign * amount * step, behavior: 'instant' })
+  const after = vertical ? target.scrollTop : target.scrollLeft
+  const end = (vertical ? target.scrollHeight : target.scrollWidth) - size
+  return { scrolled: Math.round(after - before), atEnd: sign > 0 ? after >= end - 2 : after <= 0 }
+}
+
 function outputName(value) {
   const requested = basename(String(value || '').trim()).replace(/[^a-zA-Z0-9._-]+/g, '-')
   const stem =
@@ -252,6 +385,7 @@ export class BrowserAutomationService {
       height: safeDimension(input.height, DEFAULT_VIEWPORT.height, 480, 1600),
     }
     signal?.throwIfAborted?.()
+    const command = { ...input, ...actionInput(action, input) }
     if (action === 'close') this.clearIdleTimer(id)
     else this.touchSession(id)
     // 显式选取当前页签时，允许从旧的无头会话转到刚连上的桌面。接管成功后才释放旧页面。
@@ -263,17 +397,7 @@ export class BrowserAutomationService {
       if (action === 'close') this.desktopHostSessions.delete(id)
       const result = await driver.execute(
         id,
-        {
-          ...input,
-          action,
-          viewport,
-          outputPath,
-          ...(action === 'open' ? { url: safeUrl(input.url) } : {}),
-          ...(action === 'click' || action === 'type'
-            ? { selector: safeSelector(input.selector) }
-            : {}),
-          ...(action === 'type' ? { text: String(input.text || '').slice(0, 5_000) } : {}),
-        },
+        { ...command, action, viewport, outputPath },
         { signal, onProgress },
       )
       if (selectPanel) {
@@ -283,7 +407,7 @@ export class BrowserAutomationService {
       return driver === this.desktopHost ? { ...result, visibleToUser: true } : result
     }
     return {
-      ...(await this.runHeadless(sessionId, action, input, viewport, { cwd, onProgress })),
+      ...(await this.runHeadless(sessionId, action, command, viewport, { cwd, onProgress })),
       ...HEADLESS_VISIBILITY,
     }
   }
@@ -301,12 +425,13 @@ export class BrowserAutomationService {
     const url = action === 'open' ? safeUrl(input.url) : null
     const current = await this.ensureSession(sessionId, viewport)
     const { page } = current
+    const settle = () =>
+      input.waitMs ? page.waitForTimeout(boundedWait(input.waitMs, 0)) : Promise.resolve()
     if (url) {
       onProgress?.(`Opening ${url}`)
       await page.setViewportSize(viewport)
       await page.goto(url, { waitUntil: 'domcontentloaded' })
-      if (input.waitMs)
-        await page.waitForTimeout(Math.min(15_000, Math.max(0, Number(input.waitMs) || 0)))
+      await settle()
       return { action, url: page.url(), title: await page.title(), viewport }
     }
     if (action === 'inspect') return { action, ...(await inspectPage(page)) }
@@ -314,28 +439,62 @@ export class BrowserAutomationService {
       const selector = safeSelector(input.selector)
       onProgress?.(`Clicking ${selector}`)
       await page.locator(selector).first().click()
-      if (input.waitMs)
-        await page.waitForTimeout(Math.min(15_000, Math.max(0, Number(input.waitMs) || 0)))
+      await settle()
       return { action, selector, url: page.url(), title: await page.title() }
     }
     if (action === 'type') {
       const selector = safeSelector(input.selector)
       const text = String(input.text || '').slice(0, 5_000)
+      const target = page.locator(selector).first()
       onProgress?.(`Typing into ${selector}`)
-      await page.locator(selector).first().fill(text)
-      if (input.submit) await page.locator(selector).first().press('Enter')
-      if (input.waitMs)
-        await page.waitForTimeout(Math.min(15_000, Math.max(0, Number(input.waitMs) || 0)))
+      // 原生下拉框 fill 不了，按选项的值或文字选中，和桌面端一致。
+      const choosing = await target.evaluate((element) => element.tagName === 'SELECT')
+      if (choosing) await target.selectOption(text)
+      else {
+        await target.fill(text)
+        if (input.submit) await target.press('Enter')
+      }
+      await settle()
       return {
         action,
         selector,
-        submitted: Boolean(input.submit),
+        submitted: !choosing && Boolean(input.submit),
         url: page.url(),
         title: await page.title(),
       }
     }
+    if (action === 'scroll') {
+      const { selector, direction, amount } = input
+      const target = selector ? page.locator(selector).first() : page.locator('html')
+      onProgress?.(direction ? `Scrolling ${direction}` : `Scrolling to ${selector}`)
+      const moved = direction
+        ? await target.evaluate(scrollInPage, { direction, amount, fromPage: !selector })
+        : await target.scrollIntoViewIfNeeded()
+      await settle()
+      return { action, selector, ...moved, url: page.url(), title: await page.title() }
+    }
+    if (action === 'key') {
+      const { selector, keys } = input
+      onProgress?.(`Pressing ${keys}`)
+      if (selector) await page.locator(selector).first().press(keys)
+      else await page.keyboard.press(keys)
+      await settle()
+      return { action, keys, selector, url: page.url(), title: await page.title() }
+    }
+    if (action === 'wait' && input.selector) {
+      const { selector, state } = input
+      const timeout = boundedWait(input.waitMs, 10_000)
+      onProgress?.(`Waiting for ${selector}`)
+      try {
+        await page.locator(selector).first().waitFor({ state, timeout })
+      } catch (error) {
+        if (error?.name !== 'TimeoutError') throw error
+        throw new Error(`Timed out after ${timeout} ms waiting for ${selector} to be ${state}.`)
+      }
+      return { action, selector, state, url: page.url(), title: await page.title() }
+    }
     if (action === 'wait') {
-      const waitMs = Math.min(15_000, Math.max(0, Number(input.waitMs) || 1_000))
+      const waitMs = boundedWait(input.waitMs, 1_000)
       await page.waitForTimeout(waitMs)
       return { action, waitMs, url: page.url(), title: await page.title() }
     }

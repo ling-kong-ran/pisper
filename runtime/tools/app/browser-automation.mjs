@@ -11,15 +11,21 @@ export const manifest = {
   description: BROWSER_AUTOMATION.description,
   scope: 'Browser for the current primary Agent chat; HTTP/HTTPS only',
   capability:
-    'Navigate, inspect, click, type, wait, capture screenshots, and close the browser without arbitrary JavaScript',
+    'Navigate, inspect, click, type, choose options, scroll, press keys, wait, capture screenshots, and close the browser without arbitrary JavaScript',
   source: 'app',
 }
 
 const actionSchema = Type.Union(
-  ['open', 'inspect', 'click', 'type', 'wait', 'screenshot', 'close'].map((value) =>
-    Type.Literal(value),
+  ['open', 'inspect', 'click', 'type', 'scroll', 'key', 'wait', 'screenshot', 'close'].map(
+    (value) => Type.Literal(value),
   ),
 )
+
+const literals = (values, options) =>
+  Type.Union(
+    values.map((value) => Type.Literal(value)),
+    options,
+  )
 
 function formatResult(result) {
   const compact = { ...result }
@@ -51,6 +57,20 @@ export function createBrowserAutomationTool({
         Type.String({ maxLength: 5_000, description: BROWSER_AUTOMATION.params.text }),
       ),
       submit: Type.Optional(Type.Boolean({ description: BROWSER_AUTOMATION.params.submit })),
+      direction: Type.Optional(
+        literals(['up', 'down', 'left', 'right'], {
+          description: BROWSER_AUTOMATION.params.direction,
+        }),
+      ),
+      amount: Type.Optional(
+        Type.Integer({ minimum: 1, maximum: 10, description: BROWSER_AUTOMATION.params.amount }),
+      ),
+      keys: Type.Optional(
+        Type.String({ maxLength: 60, description: BROWSER_AUTOMATION.params.keys }),
+      ),
+      state: Type.Optional(
+        literals(['visible', 'hidden'], { description: BROWSER_AUTOMATION.params.state }),
+      ),
       waitMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 15_000 })),
       outputName: Type.Optional(
         Type.String({ maxLength: 120, description: BROWSER_AUTOMATION.params.outputName }),

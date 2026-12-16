@@ -80,7 +80,7 @@
   "toolLabels.writeCapability": "创建和覆盖文件",
   "toolLabels.shellCapability": "执行命令、构建和测试",
   "toolLabels.webSearchCapability": "发送搜索关键词并返回标题、链接、摘要和发布时间，不修改网页内容",
-  "toolLabels.browserControlCapability": "导航、检查、点击、输入、等待、截图和关闭浏览器；不执行任意 JavaScript",
+  "toolLabels.browserControlCapability": "导航、检查、点击、输入、选择选项、滚动、按键、等待、截图和关闭浏览器；不执行任意 JavaScript",
   "toolLabels.visualGenerationCapability": "调用视觉模型生成或编辑图片、生成视频，并写入输出文件",
   "toolLabels.skillCreateCapability": "校验并原子创建新的 SKILL.md，不覆盖已有内容",
   "toolLabels.pluginCreateCapability": "不覆盖现有文件地创建插件源码，执行统一预检，并安装声明的全部工具",

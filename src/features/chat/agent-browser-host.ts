@@ -9,12 +9,15 @@ import {
   clickScript,
   ensureOverlayScript,
   inspectScript,
+  keyScript,
   loadStateScript,
   locateScript,
   moveCursorScript,
   overlayVisibleScript,
   parseScriptResult,
+  presenceScript,
   removeOverlayScript,
+  scrollScript,
   typeScript,
 } from './agent-browser-scripts'
 import { connectDesktopHost, reportDesktopHostResult } from './desktop-host-connection'
@@ -44,6 +47,10 @@ type Command = {
   text?: string
   submit?: boolean
   waitMs?: number
+  direction?: string
+  amount?: number
+  keys?: string
+  state?: string
 }
 
 type AgentTab = {
@@ -83,6 +90,10 @@ function parseCommand(value: unknown): Command | null {
     text: asString(record.text),
     submit: record.submit === true,
     waitMs: typeof record.waitMs === 'number' ? record.waitMs : 0,
+    direction: asString(record.direction),
+    amount: typeof record.amount === 'number' ? record.amount : 1,
+    keys: asString(record.keys),
+    state: asString(record.state),
   }
 }
 
@@ -406,6 +417,53 @@ export function createAgentBrowserHost(browser: DesktopBrowserBridge, overlayLab
         typeScript(selector, command.text ?? '', command.submit === true),
       )
       const state = await settle(tab, command.waitMs ?? 0)
+      syncPage(sessionId, tab, state)
+      return state
+    }
+    if (action === 'scroll') {
+      const selector = command.selector ?? ''
+      // 指针先移到目标上；locateScript 会把它滚到视口中间，只要求“滚到这个元素”时这一步就够了。
+      if (selector) await moveTo(tab, selector)
+      const moved = command.direction
+        ? await evaluate(
+            tab.browserId,
+            scrollScript(selector, command.direction, command.amount ?? 1),
+          )
+        : {}
+      const state = await settle(tab, command.waitMs ?? 0)
+      syncPage(sessionId, tab, state)
+      return { ...state, scrolled: moved.scrolled, atEnd: moved.atEnd }
+    }
+    if (action === 'key') {
+      const selector = command.selector ?? ''
+      if (selector) await moveTo(tab, selector)
+      await evaluate(tab.browserId, keyScript(selector, command.keys ?? ''))
+      const state = await settle(tab, command.waitMs ?? 0)
+      syncPage(sessionId, tab, state)
+      return state
+    }
+    if (action === 'wait' && command.selector) {
+      const selector = command.selector
+      const hidden = command.state === 'hidden'
+      const timeout = Math.min(15_000, Math.max(0, command.waitMs || 10_000))
+      const startedAt = Date.now()
+      let lastError: unknown = null
+      for (;;) {
+        // 等待期间页面可能在跳转，一次没答上来不算失败。
+        const found = await evaluate(tab.browserId, presenceScript(selector)).catch((error) => {
+          lastError = error
+          return null
+        })
+        if (found && (found.visible === true) !== hidden) break
+        if (Date.now() - startedAt > timeout) {
+          if (!found && lastError) throw lastError
+          throw new Error(
+            `Timed out after ${timeout} ms waiting for ${selector} to be ${hidden ? 'hidden' : 'visible'}.`,
+          )
+        }
+        await sleep(200)
+      }
+      const state = await evaluate(tab.browserId, loadStateScript())
       syncPage(sessionId, tab, state)
       return state
     }
