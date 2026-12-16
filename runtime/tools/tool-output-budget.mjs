@@ -1,13 +1,17 @@
-// 工具输出预算：Pi 的 bash / read / grep / find / ls 单次最多返回 2000 行或 50KB（约 1.2 万到 1.5 万 token），
-// 每次结果都原样留在上下文里直到压缩，是“每次增长”和接近窗口上限的主要来源。
+// 工具输出预算：工具结果原样留在上下文里直到压缩，是“每次增长”和接近窗口上限的主要来源。
 // 这里在 tool_result 钩子里把交给模型的文字收紧，完整内容仍然拿得到：
-// bash 保留开头和结尾并给出完整输出文件，read 改写续读提示，grep / find / ls 提示缩小范围。
+// bash 保留开头和结尾，read 改写续读提示，grep / find / ls 提示缩小范围；
+// 其他工具（MCP、子 agent 的结果等）超过 16KB 时整份存档，上下文里只留开头、结尾和存档编号，
+// 模型用 saved_output 按关键词搜或按行读（存档见 services/tool-output-store.mjs）。
 // 只改 content；details 与 structuredContent 原样透传，codemode 脚本仍拿得到结构化结果。
-// 会话记录与界面显示的也是收紧后的 content，完整内容在提示里给出的输出文件中。
+// 会话记录与界面显示的也是收紧后的 content，完整内容在存档或提示里给出的输出文件中。
 import { randomBytes } from 'node:crypto'
 import { open, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { SAVED_OUTPUT } from '../prompts/tools/saved-output.mjs'
+import { TOOL_OUTPUT_LIMITS } from '../services/tool-output-store.mjs'
+import { SAVED_OUTPUT_TOOL_NAME } from './app/saved-output.mjs'
 
 export const SHELL_OUTPUT_BUDGET = {
   maxBytes: 16 * 1024,
@@ -17,8 +21,20 @@ export const SHELL_OUTPUT_BUDGET = {
   tailLines: 300,
   tailBytes: 12 * 1024,
 }
-export const READ_OUTPUT_BUDGET = { maxLines: 1000, maxBytes: 32 * 1024 }
+export const READ_OUTPUT_BUDGET = { maxLines: 1000, maxBytes: 16 * 1024 }
 export const LISTING_OUTPUT_BUDGET = { maxBytes: 16 * 1024 }
+// 其他工具：超过 maxBytes 就存档，上下文里留开头和结尾。
+export const SAVED_OUTPUT_BUDGET = {
+  maxBytes: 16 * 1024,
+  headLines: 60,
+  headBytes: 3 * 1024,
+  tailLines: 20,
+  tailBytes: 1024,
+}
+
+const CODING_TOOLS = new Set(['bash', 'read', 'grep', 'find', 'ls'])
+// 自己控制输出大小的工具不再存档：saved_output 本身，以及把长网页文字自行存档的浏览器工具。
+const SELF_BUDGETED_TOOLS = new Set([SAVED_OUTPUT_TOOL_NAME, 'browser_automation'])
 
 // 只读完整输出文件的开头：几百 MB 的日志也不整块读进内存。
 const HEAD_READ_BYTES = 64 * 1024
@@ -117,6 +133,8 @@ export async function compactShellOutput(
     budget = SHELL_OUTPUT_BUDGET,
     readHead = readFileHead,
     writeOutputFile = writeShellOutputFile,
+    // 给了就把完整输出存进会话存档（返回编号），失败时退回输出文件。
+    saveOutput = null,
   } = {},
 ) {
   if (typeof text !== 'string' || !text) return null
@@ -148,16 +166,28 @@ export async function compactShellOutput(
   const totalLines = note ? Number(note[4]) : lines.length
   let fullOutputPath = note ? note[5].trim() : ''
   let headSource = lines
+  let savedId = null
+  let fullText = note ? null : body
   if (note) {
     try {
-      headSource = (await readHead(fullOutputPath)).split('\n')
+      fullText = await readHead(
+        fullOutputPath,
+        saveOutput ? TOOL_OUTPUT_LIMITS.outputBytes : HEAD_READ_BYTES,
+      )
+      headSource = fullText.split('\n')
     } catch {
       // 完整输出文件读不到时不编造开头，只给结尾。
       headSource = []
     }
-  } else {
-    fullOutputPath = await writeOutputFile(body)
   }
+  if (saveOutput && fullText !== null) {
+    try {
+      savedId = await saveOutput(fullText)
+    } catch {
+      savedId = null
+    }
+  }
+  if (!savedId && !note) fullOutputPath = await writeOutputFile(body)
   const tail = takeTail(lines, budget.tailLines, budget.tailBytes)
   const tailStart = totalLines - tail.length + 1
   // 开头不能和结尾重叠：Pi 截断后的结尾可能很长，开头只取到结尾之前。
@@ -169,9 +199,12 @@ export async function compactShellOutput(
   const omittedFrom = head.length + 1
   const omittedTo = tailStart - 1
   const omitted = Math.max(0, omittedTo - omittedFrom + 1)
+  const location = savedId
+    ? SAVED_OUTPUT.savedAs(savedId, omitted ? omittedFrom : 1)
+    : `Full output: ${fullOutputPath}. Use read with offset to see any part.`
   const marker = omitted
-    ? `[${omitted} lines omitted (lines ${omittedFrom}-${omittedTo} of ${totalLines}). Full output: ${fullOutputPath}. Use read with offset to see any part.]`
-    : `[Long lines trimmed to ${formatSize(budget.maxBytes)}. Full output: ${fullOutputPath}. Use read with offset to see any part.]`
+    ? `[${omitted} lines omitted (lines ${omittedFrom}-${omittedTo} of ${totalLines}). ${location}]`
+    : `[Long lines trimmed to ${formatSize(budget.maxBytes)}. ${location}]`
   const parts = [head.length ? head.join('\n') : '', marker, tail.join('\n')].filter(Boolean)
   return withStatus(parts.join('\n\n'))
 }
@@ -224,6 +257,51 @@ export function compactListingOutput(text, { budget = LISTING_OUTPUT_BUDGET } = 
   return `${kept.join('\n')}\n\n[${notices.join('. ')}]`
 }
 
+// 一整行的 JSON 没法按行读和分块：能解析的先排版再存。
+function readableText(text) {
+  const trimmed = text.trim()
+  if (!/^[[{]/.test(trimmed)) return text
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2)
+  } catch {
+    return text
+  }
+}
+
+/**
+ * 存档后留在上下文里的预览：开头和结尾若干行，中间写明省略了哪些行、存档编号和怎么取回。
+ */
+export function previewSavedOutput(text, id, budget = SAVED_OUTPUT_BUDGET) {
+  const lines = text.split('\n')
+  const tail = takeTail(lines, budget.tailLines, budget.tailBytes)
+  const tailStart = lines.length - tail.length + 1
+  const head = takeHead(
+    lines.slice(0, Math.max(0, tailStart - 1)),
+    budget.headLines,
+    budget.headBytes,
+  )
+  const marker = SAVED_OUTPUT.omitted({
+    id,
+    size: formatSize(byteLength(text)),
+    total: lines.length,
+    from: head.length + 1,
+    to: tailStart - 1,
+  })
+  return [head.join('\n'), `[${marker}]`, tail.join('\n')].filter(Boolean).join('\n\n')
+}
+
+// 存档清单里认出这份输出用的名字和说明。
+function savedOutputSource(event) {
+  const input = event.input && typeof event.input === 'object' ? event.input : {}
+  if (event.toolName === 'bash') return { tool: 'bash', label: String(input.command || '') }
+  if (event.toolName === 'call_tool')
+    return {
+      tool: String(input.name || 'call_tool'),
+      label: JSON.stringify(input.arguments ?? {}).slice(0, 200),
+    }
+  return { tool: String(event.toolName || 'tool'), label: JSON.stringify(input).slice(0, 200) }
+}
+
 function singleText(content) {
   if (!Array.isArray(content) || content.length !== 1) return null
   const [part] = content
@@ -232,26 +310,42 @@ function singleText(content) {
 
 /**
  * Pi 扩展：在 tool_result 钩子里应用上面的预算。
- * 跳过：codemode 脚本发起的嵌套调用（结果交给脚本，不直接进上下文）、带图片的结果、
- * 远程执行节点的会话（完整输出文件在本机，远端的 read 读不到）。
+ * 跳过：codemode 脚本发起的嵌套调用（结果交给脚本，不直接进上下文）、带图片的结果；
+ * 远程执行节点的会话不动 bash / read / grep / find / ls（Pi 的完整输出文件在远端），其他工具照常存档。
+ * store 是会话存档（ToolOutputStore）；没有时其他工具的结果原样不动。
  */
 export function pisperToolOutputBudgetExtension(
   pi,
-  { isRemoteSession = () => false, ...options } = {},
+  { isRemoteSession = () => false, store = null, ...options } = {},
 ) {
   pi.on('tool_result', async (event, context) => {
     if (event.parentToolCallId) return undefined
-    if (!['bash', 'read', 'grep', 'find', 'ls'].includes(event.toolName)) return undefined
+    const coding = CODING_TOOLS.has(event.toolName)
+    // call_tool 按它实际调用的工具算。
+    const called = event.toolName === 'call_tool' ? String(event.input?.name || '') : ''
+    if (!coding && SELF_BUDGETED_TOOLS.has(called || event.toolName)) return undefined
     const text = singleText(event.content)
     if (text === null) return undefined
+    if (!coding && byteLength(text) <= SAVED_OUTPUT_BUDGET.maxBytes) return undefined
     let sessionId = ''
     try {
       sessionId = context?.sessionManager?.getSessionId?.() || ''
     } catch {}
-    if (sessionId && isRemoteSession(sessionId)) return undefined
+    const remote = Boolean(sessionId && isRemoteSession(sessionId))
+    if (coding && remote) return undefined
+    const save =
+      store && sessionId
+        ? async (body) =>
+            (await store.save(sessionId, { ...savedOutputSource(event), text: body })).id
+        : null
     let next = null
     try {
-      if (event.toolName === 'bash') next = await compactShellOutput(text, options)
+      if (!coding) {
+        if (!save) return undefined
+        const body = readableText(text)
+        next = previewSavedOutput(body, await save(body))
+      } else if (event.toolName === 'bash')
+        next = await compactShellOutput(text, { ...options, saveOutput: save })
       else if (event.toolName === 'read') {
         if (event.input?.limit === undefined || event.input?.limit === null)
           next = compactReadOutput(text, { offset: event.input?.offset })

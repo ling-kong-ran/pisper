@@ -3,6 +3,7 @@
 import { isAbsolute, resolve } from 'node:path'
 import { SUPERSEDED_READ } from '../prompts/sessions.mjs'
 import { compact } from './pi-coding-agent.mjs'
+import { SAVED_OUTPUT } from '../prompts/tools/saved-output.mjs'
 
 export const DEFAULT_COMPACTION_THRESHOLD_PERCENT = 90
 // 下限 10：允许激进压缩策略（小窗口模型/长工具输出场景）；上限 95 保留，
@@ -176,7 +177,12 @@ export function installTurnBoundaryCompaction(session) {
 // 预留量与触发线始终按会话模型计算：压缩是为会话模型腾出空间。
 export function pisperCompactionExtension(
   pi,
-  { compactSession = compact, resolveAuxiliaryModel = async () => null } = {},
+  {
+    compactSession = compact,
+    resolveAuxiliaryModel = async () => null,
+    // 会话存档的大块工具输出清单（ToolOutputStore.note）：摘要末尾带上，压缩后模型还知道能搜什么。
+    savedOutputs = async () => null,
+  } = {},
 ) {
   // 压缩保留段的读取去重：只在发给模型的上下文里投影，不改会话文件。
   pi.on('context', async (event, context) => {
@@ -208,8 +214,11 @@ export function pisperCompactionExtension(
       event.preparation.isSplitTurn &&
       event.preparation.previousSummary &&
       event.preparation.messagesToSummarize.length === 0
+    // 上一次摘要末尾的存档清单这次重新生成，不交给模型再抄一遍。
+    const previousSummary = withoutSavedOutputs(event.preparation.previousSummary)
     const preparation = {
       ...event.preparation,
+      ...(previousSummary === event.preparation.previousSummary ? {} : { previousSummary }),
       ...(summarizePreviousWithPrefix
         ? {
             isSplitTurn: false,
@@ -228,6 +237,21 @@ export function pisperCompactionExtension(
     }
     // Pi 1.4 的摘要生成改用模型 maxTokens，不再读取 reserveTokens。
     // 只限制本次摘要的模型副本，保留旧版 80% 输出预算，不修改会话模型。
+    let sessionId = ''
+    try {
+      sessionId = context?.sessionManager?.getSessionId?.() || ''
+    } catch {}
+    // 清单是确定的文字，不经模型：两次压缩之间摘要不变，不打断提示词缓存。
+    const withSavedOutputs = async (compaction) => {
+      const saved = sessionId
+        ? await Promise.resolve(savedOutputs(sessionId)).catch(() => null)
+        : null
+      if (!compaction || !saved?.lines?.length) return compaction
+      return {
+        ...compaction,
+        summary: `${compaction.summary}\n\n${SAVED_OUTPUT.afterCompaction(saved.lines, saved.total)}`,
+      }
+    }
     const summarize = async (summaryModelSource, auth) =>
       compactSession(
         preparation,
@@ -255,7 +279,7 @@ export function pisperCompactionExtension(
         .catch(() => null)
       if (auxiliaryAuth?.ok) {
         try {
-          return { compaction: await summarize(auxiliary, auxiliaryAuth) }
+          return { compaction: await withSavedOutputs(await summarize(auxiliary, auxiliaryAuth)) }
         } catch (error) {
           if (event.signal?.aborted) throw error
         }
@@ -263,8 +287,14 @@ export function pisperCompactionExtension(
     }
     const auth = await context.modelRegistry.getApiKeyAndHeaders(model)
     if (!auth?.ok) return undefined
-    return { compaction: await summarize(model, auth) }
+    return { compaction: await withSavedOutputs(await summarize(model, auth)) }
   })
+}
+
+function withoutSavedOutputs(summary) {
+  if (typeof summary !== 'string') return summary
+  const at = summary.lastIndexOf(`\n\n${SAVED_OUTPUT.afterCompactionLead}`)
+  return at < 0 ? summary : summary.slice(0, at)
 }
 
 function sameModel(left, right) {

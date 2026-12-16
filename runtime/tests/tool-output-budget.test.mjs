@@ -88,7 +88,7 @@ test('read output defaults to 1000 lines and rewrites the continuation hint', ()
   const wide = Array.from({ length: 600 }, (_, index) => `${index + 1} ${'y'.repeat(100)}`).join(
     '\n',
   )
-  assert.match(compactReadOutput(wide), /\(32KB limit\)\. Use offset=\d+ to continue\.\]$/)
+  assert.match(compactReadOutput(wide), /\(16KB limit\)\. Use offset=\d+ to continue\.\]$/)
   assert.equal(compactReadOutput(numbered(1, 800).join('\n')), null)
 })
 

@@ -34,7 +34,8 @@ const CURSOR_MOVE_MS = 380
 const OVERLAY_REFRESH_MS = 700
 // 模型思考时光效不该闪灭，但也不能一直亮着。
 const OVERLAY_IDLE_MS = 45_000
-const MAX_PAGE_TEXT_CHARS = 20_000
+// 整页文字交给 browser_automation：上下文里只放开头，其余存进会话存档。
+const MAX_PAGE_TEXT_CHARS = 100_000
 const MAX_ELEMENTS = 100
 const HIDDEN_BOUNDS = { x: 0, y: 0, width: 1280, height: 800 }
 

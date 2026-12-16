@@ -145,6 +145,8 @@ import { createToolDiscoveryTool, TOOL_DISCOVERY_NAME } from '../tools/app/tool-
 import { TOOL_GATEWAY_NAME } from '../tools/app/tool-gateway.mjs'
 import { createPisperBashTool } from '../tools/host-bash.mjs'
 import { pisperToolOutputBudgetExtension } from '../tools/tool-output-budget.mjs'
+import { ToolOutputStore } from '../services/tool-output-store.mjs'
+import { createSavedOutputTool } from '../tools/app/saved-output.mjs'
 import { SshMachineService } from '../services/ssh-machine-service.mjs'
 import {
   hotToolNames,
@@ -528,6 +530,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       path: join(dataDir, 'pisper-plans.json'),
       legacyPath: join(dataDir, 'pisper-task-lists.json'),
     })
+    // 超过预算的工具输出整份存在会话自己的目录里，删会话时一起删。
+    this.toolOutputs = new ToolOutputStore({ dataDir })
     this.desktopBrowserHost = new DesktopBrowserHostService()
     this.desktopComputer = new DesktopComputerService()
     this.browserAutomation = new BrowserAutomationService({
@@ -558,12 +562,14 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         (pi) =>
           pisperCompactionExtension(pi, {
             resolveAuxiliaryModel: () => this.resolveAuxiliaryModel(),
+            savedOutputs: (sessionId) => this.toolOutputs.note(sessionId),
           }),
         createSettleBarrierExtension(this.settleBarrier),
-        // 收紧 bash / read / grep / find / ls 交给模型的输出；远程执行节点的会话不动（完整输出文件在本机）。
+        // 收紧交给模型的工具输出，大的整份存档；远程执行节点的会话不动 bash / read 等（Pi 的完整输出文件在远端）。
         (pi) =>
           pisperToolOutputBudgetExtension(pi, {
             isRemoteSession: (sessionId) => Boolean(this.sessions.get(sessionId)?.remoteExecutor),
+            store: this.toolOutputs,
           }),
         ...(this.capabilities?.features?.codemode ? [createCodemodeExtension()] : []),
       ],
@@ -2258,6 +2264,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
           webSearchService: this.webSearch,
           browserAutomationService: this.browserAutomation,
           browserSessionId: runtimeSessionId,
+          saveToolOutput: (input) => this.toolOutputs.save(runtimeSessionId, input),
           desktopComputerService: this.desktopComputer,
           visualGenerationService: this.visualGeneration,
           imageAssets: this.imageAssets,
@@ -2417,10 +2424,16 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
             send: (input) => this.sendSessionMessage(runtimeSessionId, input),
           },
         })
+    // 存档的大块工具输出：和协调工具一样不常驻声明，存档提示里点名它。
+    const savedOutputTools = [
+      createSavedOutputTool({ store: this.toolOutputs, sessionId: runtimeSessionId }),
+    ]
     // 网关也认 Bot 工具：模型没看到某个 bot_* 工具（中转服务丢了声明，或它认定自己没有）而经 call_tool
     // 按名字调用时照样能用；权限与工具范围仍在 authorize 里检查。
     const callableTools = new Map(
-      [...inheritedCustomTools, ...botTools, ...coordinationTools].map((tool) => [tool.name, tool]),
+      [...inheritedCustomTools, ...botTools, ...coordinationTools, ...savedOutputTools].map(
+        (tool) => [tool.name, tool],
+      ),
     )
     // 工具网关：集中管控工具调用（权限审批），
     // 让 Pi 会话通过单一 tool_gateway 工具间接调用应用工具。
@@ -2472,6 +2485,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         ...askUserTools,
         ...botTools,
         ...coordinationTools,
+        ...savedOutputTools,
       ],
     })
     markRunStage('rt.agentSession')

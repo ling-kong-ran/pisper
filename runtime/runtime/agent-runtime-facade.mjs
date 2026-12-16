@@ -399,6 +399,7 @@ export class AgentRuntimeFacade {
       if (result) this.forgetSessionEpisodes(id)
       await this.getFileChangesService().clear(id)
       await this.getTurnCheckpoints().clear(id)
+      await this.toolOutputs?.clear(id).catch(() => {})
       if (result) {
         await this.workspaceCoordination?.forget(id).catch(() => {})
         // 删除后丢掉内存摘要，并让看板事件流对在线客户端发 removed。

@@ -4,7 +4,8 @@ import { writeFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { DesktopHostChannel } from './desktop-host-channel.mjs'
 
-const MAX_PAGE_TEXT_CHARS = 20_000
+// 整页文字交给 browser_automation：上下文里只放开头，其余存进会话存档。
+const MAX_PAGE_TEXT_CHARS = 100_000
 const MAX_ELEMENTS = 100
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47])
 

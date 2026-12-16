@@ -92,13 +92,13 @@ test('commands go to the connected desktop front end and results come back trimm
     ok: true,
     result: {
       url: 42,
-      text: 'y'.repeat(30_000),
+      text: 'y'.repeat(120_000),
       elements: [...Array(150)].map((_, index) => ({ selector: `#a${index}`, disabled: 'yes' })),
     },
   })
   const snapshot = await inspecting
   assert.equal(snapshot.url, '')
-  assert.equal(snapshot.text.length, 20_000)
+  assert.equal(snapshot.text.length, 100_000)
   assert.equal(snapshot.elements.length, 100)
   assert.equal(snapshot.elements[0].disabled, false)
 })

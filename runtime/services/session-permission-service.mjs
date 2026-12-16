@@ -43,7 +43,9 @@ const SCHEDULE_ESCALATING_ACTIONS = new Set(['create', 'update', 'resume', 'run_
 // ask_user 不是权限：问题本身就是等用户决定，再叠一层审批只会让用户点两次（规格 8.4）。
 // Bot 对话的经理工具只是派活、提问、定时、记忆与传话：真正的动手各自走子 agent 与定时任务自己的权限。
 // 会话之间的协调工具只是看看谁在同一文件夹、给它留言：不给对方任何权限。
+// saved_output 只读这个会话自己存档的工具输出，那些输出当初已经过审批。
 const INTERNAL_SAFE_TOOLS = new Set([
+  'saved_output',
   'get_goal',
   'update_goal',
   'ask_user',
@@ -198,6 +200,9 @@ export function permissionRequirement({
 }) {
   if (executionMode === 'full-access') return null
   if (INTERNAL_SAFE_TOOLS.has(toolName)) return null
+  // 经 call_tool 调这些内部工具同样放行，否则 ask 模式下每次都要为 call_tool 本身点批准；
+  // 调别的工具时网关还会按被调的工具再判一次。
+  if (toolName === 'call_tool' && INTERNAL_SAFE_TOOLS.has(String(args?.name || ''))) return null
   // 手机端会在原生桥和系统权限层执行能力控制，避免再叠加一次通用 Agent 审批。
   if (toolName === 'mobile_device') return null
   const risk = toolRisk || TOOL_RISKS.get(toolName) || 'high'

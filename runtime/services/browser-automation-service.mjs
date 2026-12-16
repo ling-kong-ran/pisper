@@ -4,7 +4,8 @@ import { access, mkdir } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 
-const MAX_PAGE_TEXT_CHARS = 20_000
+// 整页文字交给 browser_automation：上下文里只放开头，其余存进会话存档。
+const MAX_PAGE_TEXT_CHARS = 100_000
 const MAX_ELEMENTS = 100
 const DEFAULT_VIEWPORT = Object.freeze({ width: 1440, height: 900 })
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000

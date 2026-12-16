@@ -2,6 +2,7 @@
 import { defineTool } from '../../runtime/pi-coding-agent.mjs'
 import { Type } from 'typebox'
 import { BROWSER_AUTOMATION } from '../../prompts/tools/browser-automation.mjs'
+import { SAVED_OUTPUT } from '../../prompts/tools/saved-output.mjs'
 
 export const manifest = {
   id: 'browser_automation',
@@ -27,10 +28,47 @@ const literals = (values, options) =>
     options,
   )
 
-function formatResult(result) {
-  const compact = { ...result }
-  if (compact.text?.length > 20_000) compact.text = compact.text.slice(0, 20_000)
-  return JSON.stringify(compact, null, 2)
+// 上下文里只放网页文字的开头；整页（文字加可操作元素）存进会话存档，要细节时用 saved_output 搜。
+const PAGE_TEXT_CHARS = 8_000
+
+function pageDocument(result) {
+  const elements = Array.isArray(result.elements) ? result.elements : []
+  return [
+    `# ${result.title || result.url || 'Page'}`,
+    result.url || '',
+    '',
+    result.text,
+    ...(elements.length
+      ? [
+          '',
+          '## Elements',
+          ...elements.map((element) =>
+            [element.selector, element.tag, element.role, element.text, element.href]
+              .filter(Boolean)
+              .join('\t'),
+          ),
+        ]
+      : []),
+  ].join('\n')
+}
+
+async function budgetPageText(result, saveToolOutput) {
+  const text = typeof result?.text === 'string' ? result.text : ''
+  if (text.length <= PAGE_TEXT_CHARS) return result
+  const saved = saveToolOutput
+    ? await saveToolOutput({
+        tool: manifest.id,
+        label: `${result.action || 'inspect'} ${result.url || ''}`,
+        text: pageDocument(result),
+      }).catch(() => null)
+    : null
+  return {
+    ...result,
+    text: text.slice(0, PAGE_TEXT_CHARS),
+    textNote: saved
+      ? SAVED_OUTPUT.pageText(saved.id, PAGE_TEXT_CHARS, text.length)
+      : SAVED_OUTPUT.pageTextTrimmed(PAGE_TEXT_CHARS, text.length),
+  }
 }
 
 export function createBrowserAutomationTool({
@@ -38,6 +76,7 @@ export function createBrowserAutomationTool({
   browserSessionId,
   browserAutomationService,
   onGeneratedFile,
+  saveToolOutput,
 }) {
   return defineTool({
     name: manifest.id,
@@ -92,7 +131,8 @@ export function createBrowserAutomationTool({
           await onGeneratedFile?.(result)
         } catch {}
       }
-      return { content: [{ type: 'text', text: formatResult(result) }], details: result }
+      const shown = await budgetPageText(result, saveToolOutput)
+      return { content: [{ type: 'text', text: JSON.stringify(shown, null, 2) }], details: shown }
     },
   })
 }
