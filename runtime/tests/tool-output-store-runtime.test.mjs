@@ -25,6 +25,8 @@ function toolCallFor(raw) {
   const text = raw.replace(/^<sent_at>[^<]*<\/sent_at>\n/, '')
   if (text.startsWith('BIG'))
     return { name: 'bash', arguments: { command: 'seq 1 5000 | sed "s/^/row /"' } }
+  if (text.startsWith('SPAWN'))
+    return { name: 'spawn_agent', arguments: { taskName: 'dig', message: 'CHILD-BIG' } }
   if (text.startsWith('FIND'))
     return {
       name: 'call_tool',
@@ -40,6 +42,7 @@ test('a large tool output stays out of the next request and can be searched back
   const workspace = join(directory, 'ws')
   await mkdir(workspace)
   const requestBytes = []
+  const childSeen = {}
   let calls = 0
   const server = createServer(async (request, reply) => {
     if (request.method === 'GET' && request.url.endsWith('/models')) {
@@ -55,7 +58,20 @@ test('a large tool output stays out of the next request and can be searched back
     const last = body.messages.at(-1)
     reply.writeHead(200, { 'content-type': 'text/event-stream' })
     const send = (value) => reply.write(`data: ${JSON.stringify(value)}\n\n`)
-    const call = last.role === 'user' ? toolCallFor(textOf(last.content)) : null
+    // 子代理：直接声明了 saved_output（主会话里它要经 call_tool）。
+    const child = (body.tools || []).some((tool) => tool.function?.name === 'saved_output')
+    let call = last.role === 'user' ? toolCallFor(textOf(last.content)) : null
+    if (child) {
+      const lastText = textOf(last.content)
+      call = null
+      if (last.role === 'user' && lastText.includes('CHILD-BIG'))
+        call = { name: 'bash', arguments: { command: 'seq 1 5000 | sed "s/^/row /"' } }
+      else if (last.role === 'tool' && /saved as (o\d+)/.test(lastText)) {
+        childSeen.preview = lastText
+        const [, source] = lastText.match(/saved as (o\d+)/)
+        call = { name: 'saved_output', arguments: { source, queries: ['row 4321'] } }
+      } else if (last.role === 'tool' && lastText.includes('row 4321')) childSeen.found = lastText
+    }
     if (call) {
       calls += 1
       send(
@@ -142,6 +158,17 @@ test('a large tool output stays out of the next request and can be searched back
   assert.ok(Number(from) <= 4321 && Number(to) >= 4321)
   assert.match(found.text, /\nrow 4321\n/)
 
+  // 子代理没有 call_tool：它直接拿到 saved_output，读的是自己存的那份。
+  await runtime.setSessionExecutionMode(id, 'full-access')
+  await prompt('SPAWN')
+  for (let attempt = 0; attempt < 400 && !childSeen.found; attempt += 1)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.match(childSeen.preview, /Full output saved as o2: search it with saved_output/)
+  assert.doesNotMatch(childSeen.preview, /row 4321/)
+  assert.match(childSeen.found, /--- o2 lines \d+-\d+ \(bash: seq 1 5000/)
+  assert.match(childSeen.found, /\nrow 4321\n/)
+
+  // 子代理的存档在父会话的目录里，删父会话时一起删。
   const folder = runtime.toolOutputs.sessionDir(id)
   await access(folder)
   await runtime.deleteSession(id)

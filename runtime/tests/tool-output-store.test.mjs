@@ -311,3 +311,77 @@ test('reading saved outputs never asks for approval, also through call_tool', as
   // 经 call_tool 调别的工具照旧要批准。
   assert.ok(permissionRequirement({ ...base, toolName: 'call_tool', args: { name: 'web_search' } }))
 })
+
+test('a sub-agent saves into its parent session and reads back what it saved', async (t) => {
+  const store = await tempStore(t)
+  store.link('child', 'parent')
+  await store.save('parent', { tool: 'bash', label: 'parent log', text: 'parent output' })
+  const childSaved = await store.save('child', {
+    tool: 'bash',
+    label: 'child log',
+    text: 'child output',
+  })
+  // 编号在父会话里连续，父会话查得到子代理存的，删父会话时一起删。
+  assert.equal(childSaved.id, 'o2')
+  assert.equal(store.sessionDir('child'), store.sessionDir('parent'))
+  assert.deepEqual(
+    (await store.list('parent')).map((entry) => [entry.id, entry.by]),
+    [
+      ['o1', 'parent'],
+      ['o2', 'child'],
+    ],
+  )
+  // 压缩后的清单只列自己存的。
+  assert.deepEqual((await store.note('child')).lines, ['o2 bash: child log (1 lines)'])
+  assert.deepEqual((await store.note('parent')).lines, ['o1 bash: parent log (1 lines)'])
+
+  // 同一个工具对象按实际调用它的会话读存档。
+  const tool = createSavedOutputTool({ store, sessionId: 'parent' })
+  const childContext = { sessionManager: { getSessionId: () => 'child' } }
+  const read = await tool.execute('call', { source: 'o2' }, undefined, undefined, childContext)
+  assert.match(read.content[0].text, /^o2 lines 1-1 of 1 \(bash: child log\)\nchild output$/)
+
+  await store.clear('parent')
+  await assert.rejects(access(store.sessionDir('child')))
+})
+
+test('the multi-agent service reports each sub-agent session it creates, with its parent', async (t) => {
+  const { MultiAgentService } = await import('../services/multi-agent-service.mjs')
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-child-sessions-'))
+  let service
+  // 服务还会在后台写登记表：先关掉再删目录。
+  t.after(async () => {
+    await service?.dispose().catch(() => {})
+    await rm(directory, { recursive: true, force: true })
+  })
+  const linked = []
+  const session = {
+    sessionId: 'child-session',
+    agent: { state: { systemPrompt: 'Base' } },
+    messages: [],
+    subscribe: () => () => {},
+    async prompt() {},
+    async abort() {},
+    dispose() {},
+  }
+  service = new MultiAgentService({
+    path: join(directory, 'pisper-agents.json'),
+    getModelRuntime: () => ({}),
+    getSettingsManager: () => ({}),
+    createResourceLoader: async () => ({}),
+    createSessionManager: () => ({}),
+    createSession: async () => ({ session }),
+    onChildSession: (child, parent) => linked.push([child, parent]),
+  })
+  await service.spawn({
+    parentSessionId: 'parent-session',
+    cwd: directory,
+    model: { provider: 'p', id: 'm', contextWindow: 100_000, maxTokens: 8_000 },
+    taskName: 'look',
+    message: 'look around',
+    allowedTools: ['read'],
+  })
+  for (let attempt = 0; attempt < 400 && !linked.length; attempt += 1)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.deepEqual(linked, [['child-session', 'parent-session']])
+})

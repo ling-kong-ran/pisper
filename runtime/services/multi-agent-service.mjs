@@ -517,6 +517,8 @@ export class MultiAgentService {
       file ? SessionManager.open(file, dirname(file), cwd) : SessionManager.inMemory(cwd),
     transcriptDir = '',
     createResourceLoader = createAgentResourceLoader,
+    // 每次建好子代理会话时调用（包括重启后重建），参数是子代理会话 id 和父会话 id。
+    onChildSession = null,
     maxConcurrent = MAX_CONCURRENT_AGENTS,
     terminalSessionRetentionMs = TERMINAL_AGENT_SESSION_RETENTION_MS,
     setTimer = setTimeout,
@@ -532,6 +534,7 @@ export class MultiAgentService {
     this.createSessionManager = createSessionManager
     this.transcriptDir = transcriptDir ? String(transcriptDir) : ''
     this.createResourceLoader = createResourceLoader
+    this.onChildSession = onChildSession
     this.maxConcurrent = Math.max(1, Number(maxConcurrent) || MAX_CONCURRENT_AGENTS)
     this.terminalSessionRetentionMs = Math.max(0, Number(terminalSessionRetentionMs) || 0)
     this.setTimer = setTimer
@@ -1135,6 +1138,9 @@ export class MultiAgentService {
         if (!result?.session) throw new Error('Agent session could not be created.')
         record.session = result.session
         applyPisperSystemPrompt(record.session, record.model)
+        try {
+          this.onChildSession?.(record.session.sessionId, record.parentSessionId)
+        } catch {}
         record.onSession?.(record.session)
         let lastProgressEmitAt = this.now()
         record.unsubscribe = record.session.subscribe((event) => {

@@ -262,12 +262,19 @@ test('a definition with a tier runs on the mapped model with its tools and instr
   assert.equal(spawned.model, 'test-cheap/fixture')
   assert.equal(spawned.modelSource, 'tier')
   assert.equal(spawned.thinkingLevel, 'low')
-  // 定义只能收窄：父会话的 bash/write/edit 不会带给子代理，只保留只读的计划查看这类协作工具。
+  // 定义只能收窄：父会话的 bash/write/edit 不会带给子代理，只保留只读的计划查看这类协作工具，
+  // 以及取回自己存档的大块输出的 saved_output（子代理没有 call_tool，不给的话存档提示是条死路）。
   // memory_search、web_search 平时要先经 discover_tools 才进入父会话；定义点名要它们时直接给，
   // 不要求父会话先用过。会话处于默认的需审批模式，执行模式也不减少子代理的工具。
   assert.equal(runtime.getSessionExecutionMode(sessionId), 'approval-required')
   assert.equal(value.session.getActiveToolNames().includes('memory_search'), false)
-  assert.deepEqual(spawned.availableTools, ['memory_search', 'read', 'web_search', 'get_plan'])
+  assert.deepEqual(spawned.availableTools, [
+    'memory_search',
+    'read',
+    'web_search',
+    'get_plan',
+    'saved_output',
+  ])
   const agent = await finished(runtime, sessionId, spawned.id)
   assert.equal(agent.status, 'completed', agent.error)
   const childRequest = requests.find((item) => item.target === 'cheap')
@@ -288,6 +295,7 @@ test('a definition with a tier runs on the mapped model with its tools and instr
     'get_plan',
     'memory_search',
     'read',
+    'saved_output',
     'web_search',
   ])
   assert.match(system, /Standing instructions from this agent definition apply to every task/)

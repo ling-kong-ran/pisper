@@ -568,7 +568,9 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         // 收紧交给模型的工具输出，大的整份存档；远程执行节点的会话不动 bash / read 等（Pi 的完整输出文件在远端）。
         (pi) =>
           pisperToolOutputBudgetExtension(pi, {
-            isRemoteSession: (sessionId) => Boolean(this.sessions.get(sessionId)?.remoteExecutor),
+            // 子代理按它的父会话算。
+            isRemoteSession: (sessionId) =>
+              Boolean(this.sessions.get(this.toolOutputs.owner(sessionId))?.remoteExecutor),
             store: this.toolOutputs,
           }),
         ...(this.capabilities?.features?.codemode ? [createCodemodeExtension()] : []),
@@ -727,6 +729,9 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
           appendSystemPrompt,
           extraSkillPaths: skillPaths || [],
         }),
+      // 子代理和主会话装的是同一套扩展：它的大块输出存进父会话的存档。
+      onChildSession: (childSessionId, parentSessionId) =>
+        this.toolOutputs.link(childSessionId, parentSessionId),
     })
     this.teamWorkflows = new TeamWorkflowService({ path: join(dataDir, 'pisper-teams.json') })
     // Bot 的电脑（B6）：本机之外已配对的执行节点，以及它们连回来的长轮询中枢。
@@ -2337,6 +2342,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
             ...leanChildReadTool,
             ...leanCodingTools,
             ...createInheritedCustomTools(childBashTool),
+            // 子代理没有 call_tool：存档的大块输出直接用它取回，读的是子代理自己存的那份。
+            createSavedOutputTool({ store: this.toolOutputs, sessionId: runtimeSessionId }),
           ],
           waitAgent: (timeoutMs, target) =>
             waitForAgentMailbox(this.multiAgents, runtimeSession.sessionId, timeoutMs, target),
@@ -2424,10 +2431,12 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
             send: (input) => this.sendSessionMessage(runtimeSessionId, input),
           },
         })
-    // 存档的大块工具输出：和协调工具一样不常驻声明，存档提示里点名它。
-    const savedOutputTools = [
-      createSavedOutputTool({ store: this.toolOutputs, sessionId: runtimeSessionId }),
-    ]
+    // 存档的大块工具输出：和协调工具一样不常驻声明，存档提示里点名它。子代理也用这一个（按调用它的会话读存档）。
+    const savedOutputTool = createSavedOutputTool({
+      store: this.toolOutputs,
+      sessionId: runtimeSessionId,
+    })
+    const savedOutputTools = [savedOutputTool]
     // 网关也认 Bot 工具：模型没看到某个 bot_* 工具（中转服务丢了声明，或它认定自己没有）而经 call_tool
     // 按名字调用时照样能用；权限与工具范围仍在 authorize 里检查。
     const callableTools = new Map(

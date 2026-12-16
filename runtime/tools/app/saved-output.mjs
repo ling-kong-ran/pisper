@@ -1,5 +1,6 @@
 // saved_output：搜索或按行读取存档的大块工具输出（见 services/tool-output-store.mjs）。
-// 只读这个会话自己的存档，不经审批。不常驻声明：存档提示里点名它，discover_tools 搜得到、call_tool 调得到。
+// 只读这个会话自己的存档，不经审批。主会话里不常驻声明：存档提示里点名它，discover_tools 搜得到、
+// call_tool 调得到；子代理没有这两个工具，直接拿到它。读哪份存档看实际调用它的会话。
 import { Type } from 'typebox'
 import { defineTool } from '../../runtime/pi-coding-agent.mjs'
 import { SAVED_OUTPUT } from '../../prompts/tools/saved-output.mjs'
@@ -106,8 +107,12 @@ export function createSavedOutputTool({ store, sessionId }) {
         Type.Integer({ minimum: 1, maximum: 400, description: SAVED_OUTPUT.params.limit }),
       ),
     }),
-    async execute(_toolCallId, params) {
-      const text = await savedOutputText(store, sessionId, params)
+    async execute(_toolCallId, params, _signal, _onUpdate, context) {
+      let caller = ''
+      try {
+        caller = context?.sessionManager?.getSessionId?.() || ''
+      } catch {}
+      const text = await savedOutputText(store, caller || sessionId, params)
       return { content: [{ type: 'text', text }], details: {} }
     },
   })

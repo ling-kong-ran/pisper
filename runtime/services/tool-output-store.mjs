@@ -147,10 +147,21 @@ export class ToolOutputStore {
     this.queues = new Map()
     this.chunkCache = new Map()
     this.cachedBytes = 0
+    // 子代理会话 → 父会话：子代理的存档放进父会话的目录，删父会话时一起删，父会话也查得到。
+    this.parents = new Map()
+  }
+
+  link(childSessionId, parentSessionId) {
+    if (childSessionId && parentSessionId && childSessionId !== parentSessionId)
+      this.parents.set(String(childSessionId), String(parentSessionId))
+  }
+
+  owner(sessionId) {
+    return this.parents.get(String(sessionId)) || String(sessionId)
   }
 
   sessionDir(sessionId) {
-    return join(this.root, sha256(String(sessionId)).slice(0, 32))
+    return join(this.root, sha256(this.owner(sessionId)).slice(0, 32))
   }
 
   outputPath(sessionId, id) {
@@ -159,12 +170,13 @@ export class ToolOutputStore {
 
   // 同一会话的写入排队，编号和总量统计不会互相覆盖。
   serialize(sessionId, task) {
-    const previous = this.queues.get(sessionId) || Promise.resolve()
+    const key = this.owner(sessionId)
+    const previous = this.queues.get(key) || Promise.resolve()
     const current = previous.catch(() => {}).then(task)
     const settled = current.catch(() => {})
-    this.queues.set(sessionId, settled)
+    this.queues.set(key, settled)
     void settled.then(() => {
-      if (this.queues.get(sessionId) === settled) this.queues.delete(sessionId)
+      if (this.queues.get(key) === settled) this.queues.delete(key)
     })
     return current
   }
@@ -199,6 +211,8 @@ export class ToolOutputStore {
         lines: body.split('\n').length,
         truncated: body.length < full.length,
         savedAt: new Date(this.now()).toISOString(),
+        // 存的是哪个会话（父会话或它的子代理）：压缩后的清单只列自己存的。
+        by: String(sessionId),
       }
       await mkdir(this.sessionDir(sessionId), { recursive: true })
       await writeFile(this.outputPath(sessionId, id), body, { mode: FILE_MODE })
@@ -340,7 +354,9 @@ export class ToolOutputStore {
 
   // 压缩后带回的清单：最近的存档在前，总长不超过 noteBytes。
   async note(sessionId) {
-    const outputs = await this.list(sessionId).catch(() => [])
+    const outputs = (await this.list(sessionId).catch(() => [])).filter(
+      (entry) => !entry.by || entry.by === String(sessionId),
+    )
     const lines = []
     let size = 0
     for (const entry of [...outputs].reverse()) {
