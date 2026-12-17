@@ -11,10 +11,10 @@ import { estimateTextTokens } from '../runtime/context-breakdown.mjs'
 
 const appRoot = resolve(process.env.PISPER_TEST_APP_ROOT || '.')
 // 不是目标，是防回涨。确实要加内容就调高，并在变更说明里写清楚为什么值得每次请求都发。
-// codemode 纳入默认 full 预设、saved_output 晋升为常驻直出工具（避免截断后绕 call_tool 或重跑命令），
-// 工具定义合计增加约 800 tokens（以批处理与按需回查换取工具结果上下文大幅下降），预算上调至 2700。
-const SYSTEM_PROMPT_BUDGET = 1250
-const TOOL_DEFINITIONS_BUDGET = 2700
+// codemode 与多 Agent 后 5 个管理工具改为按场景自动激活，saved_output 直出常驻（~182 tokens），
+// 普通会话工具定义收敛至 ~1846 tokens，预算锁在 2050。
+const SYSTEM_PROMPT_BUDGET = 1100
+const TOOL_DEFINITIONS_BUDGET = 2050
 
 function fakeModel() {
   const requests = []

@@ -329,7 +329,7 @@ test('Pi built-in MCP and tool-search extensions stay out of the agent runtime',
   ])
 })
 
-test('desktop sessions enable codemode by default and allow turning it off in custom mode', async (t) => {
+test('desktop sessions activate codemode on demand (MCP/custom), expose saved_output, and defer subagent management tools', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'pisper-runtime-codemode-'))
   const capabilities = await resolveRuntimeCapabilities({
     environment: { PISPER_RUNTIME_PROFILE: 'desktop' },
@@ -342,7 +342,37 @@ test('desktop sessions enable codemode by default and allow turning it off in cu
   })
   await runtime.init()
 
-  const scripted = await runtime.getOrCreateSession((await runtime.createSession('Default')).id)
+  // 普通纯代码会话（有 bash、无 MCP）：不挂 codemode，直出 saved_output 与 spawn_agent，隐藏多 Agent 管理工具。
+  const plain = await runtime.getOrCreateSession((await runtime.createSession('Plain')).id)
+  const plainTools = plain.session.getActiveToolNames()
+  assert.equal(plainTools.includes('codemode'), false)
+  assert.equal(plainTools.includes('saved_output'), true)
+  assert.equal(plainTools.includes('spawn_agent'), true)
+  assert.equal(plainTools.includes('wait_agent'), false)
+
+  // 会话连了 MCP 工具时，默认 full 模式按场景自动激活 codemode。
+  const originalCreateMcpTools = runtime.mcp.createToolDefinitions.bind(runtime.mcp)
+  runtime.mcp.createToolDefinitions = async () => [
+    {
+      name: 'mcp__demo__ping',
+      label: 'ping',
+      description: 'Ping\nRemote MCP server: demo.',
+      parameters: { type: 'object', properties: {} },
+      async execute() {
+        return { content: [{ type: 'text', text: 'pong' }], details: {} }
+      },
+    },
+  ]
+  const mcpSession = await runtime.getOrCreateSession((await runtime.createSession('With MCP')).id)
+  assert.equal(mcpSession.session.getActiveToolNames().includes('codemode'), true)
+  runtime.mcp.createToolDefinitions = originalCreateMcpTools
+
+  // custom 模式显式勾选 codemode 照常启用，并挂载嵌套调用审批钩子。
+  await writeFile(
+    join(directory, 'pisper.json'),
+    JSON.stringify({ toolMode: 'custom', enabledTools: ['read', 'write', 'codemode'] }),
+  )
+  const scripted = await runtime.getOrCreateSession((await runtime.createSession('Script')).id)
   assert.ok(scripted.session.getActiveToolNames().includes('codemode'))
   // 嵌套调用钩子随会话创建安装：脚本里的工具调用走 agent.beforeToolCall。
   assert.equal(
@@ -351,11 +381,4 @@ test('desktop sessions enable codemode by default and allow turning it off in cu
     ),
     true,
   )
-
-  await writeFile(
-    join(directory, 'pisper.json'),
-    JSON.stringify({ toolMode: 'custom', enabledTools: ['read', 'write'] }),
-  )
-  const plain = await runtime.getOrCreateSession((await runtime.createSession('Custom')).id)
-  assert.equal(plain.session.getActiveToolNames().includes('codemode'), false)
 })

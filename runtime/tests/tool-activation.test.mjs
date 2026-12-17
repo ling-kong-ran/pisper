@@ -50,16 +50,8 @@ describe('tool-activation', () => {
   })
 
   it('hotToolNames returns only hot tools', () => {
-    const result = hotToolNames(available)
-    assert.deepEqual(result, [
-      'read',
-      'edit',
-      'spawn_agent',
-      'list_agents',
-      'send_message',
-      'followup_task',
-      'interrupt_agent',
-    ])
+    const result = hotToolNames([...available, 'saved_output'])
+    assert.deepEqual(result, ['read', 'edit', 'spawn_agent', 'saved_output'])
   })
 
   it('mergePromotedToolNames merges and deduplicates', () => {
@@ -81,29 +73,41 @@ describe('tool-activation', () => {
     })
     assert.deepEqual(
       result.sort(),
-      [
-        'edit',
-        'memory_search',
-        'read',
-        'web_search',
-        'spawn_agent',
-        'list_agents',
-        'send_message',
-        'followup_task',
-        'interrupt_agent',
-      ].sort(),
+      ['edit', 'memory_search', 'read', 'web_search', 'spawn_agent'].sort(),
     )
   })
 
-  it('selectedToolNames includes goal tools when goal is active', () => {
-    const result = selectedToolNames({
+  it('selectedToolNames includes goal and multi-agent management tools only when active', () => {
+    const withGoal = selectedToolNames({
       availableToolNames: [...available, 'update_goal'],
       promotedToolNames: [],
       requestedToolNames: [],
       goalToolNames: ['update_goal'],
       goalActive: true,
     })
-    assert.ok(result.includes('update_goal'))
+    assert.ok(withGoal.includes('update_goal'))
+    assert.ok(!withGoal.includes('list_agents'))
+
+    const withSubagents = selectedToolNames({
+      availableToolNames: [...available, 'wait_agent'],
+      multiAgentToolNames: [
+        'list_agents',
+        'send_message',
+        'followup_task',
+        'wait_agent',
+        'interrupt_agent',
+      ],
+      multiAgentActive: true,
+    })
+    for (const name of [
+      'spawn_agent',
+      'list_agents',
+      'send_message',
+      'followup_task',
+      'wait_agent',
+      'interrupt_agent',
+    ])
+      assert.ok(withSubagents.includes(name), name)
   })
 })
 
@@ -167,5 +171,41 @@ describe('run tool scope', () => {
     assert.ok(active.includes('read'))
     assert.ok(!active.includes('bash'))
     assert.ok(active.includes('call_tool'))
+    assert.ok(active.includes('saved_output'))
+  })
+
+  it('activates multi-agent management tools only once subagents or team mode are active', () => {
+    let hasSubagents = false
+    const activation = new ToolActivation({
+      getSessionMeta: () => ({}),
+      saveSessionMeta: async () => {},
+      getGoal: () => null,
+      promoteTools: async () => ({ routedToolNames: [] }),
+      hasSubagents: () => hasSubagents,
+    })
+    let active = []
+    const value = {
+      baseToolNames: ['read', 'bash'],
+      session: {
+        sessionId: 's-1',
+        setActiveToolsByName: (names) => {
+          active = names
+        },
+      },
+    }
+    activation.syncGoalTools(value, null)
+    assert.ok(active.includes('spawn_agent'))
+    assert.ok(active.includes('saved_output'))
+    assert.ok(!active.includes('wait_agent'))
+    assert.ok(!active.includes('send_message'))
+
+    hasSubagents = true
+    activation.syncGoalTools(value, null)
+    assert.ok(active.includes('wait_agent'))
+    assert.ok(active.includes('send_message'))
+
+    hasSubagents = false
+    activation.syncGoalTools(value, { status: 'active', mode: 'team' })
+    assert.ok(active.includes('wait_agent'))
   })
 })

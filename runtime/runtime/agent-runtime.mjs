@@ -146,7 +146,7 @@ import { TOOL_GATEWAY_NAME } from '../tools/app/tool-gateway.mjs'
 import { createPisperBashTool } from '../tools/host-bash.mjs'
 import { pisperToolOutputBudgetExtension } from '../tools/tool-output-budget.mjs'
 import { ToolOutputStore, savedOutputIdIn } from '../services/tool-output-store.mjs'
-import { createSavedOutputTool } from '../tools/app/saved-output.mjs'
+import { createSavedOutputTool, SAVED_OUTPUT_TOOL_NAME } from '../tools/app/saved-output.mjs'
 import { SshMachineService } from '../services/ssh-machine-service.mjs'
 import {
   hotToolNames,
@@ -874,6 +874,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       saveSessionMeta: () => this.saveSessionMeta(),
       getGoal: (id) => this.goals.get(id),
       promoteTools: (value, names) => this.promoteSessionTools(value, names),
+      hasSubagents: (id) => this.multiAgents.list(id).length > 0 || this.teamWorkflows.isActive(id),
     })
     this.lifecycleState = {}
     for (const property of [
@@ -1261,6 +1262,15 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
 
   // Agent 状态更新：把多 Agent 摘要同步进实时状态，并推送给前端活动流。
   emitAgentUpdate(sessionId, agent, send = this.agentEmitters.get(sessionId)) {
+    const activeRuntime = this.sessions.get(sessionId)
+    if (
+      activeRuntime?.session &&
+      !activeRuntime.conversationOnly &&
+      !activeRuntime.session.getActiveToolNames?.().includes('wait_agent')
+    ) {
+      // 首次派生出子代理时立即展开 wait_agent / send_message 等管理工具，供下一轮直接使用。
+      this.syncGoalTools(activeRuntime, this.goals.get(sessionId))
+    }
     if (
       this.sideChats?.isSideChat(sessionId) &&
       ['completed', 'failed', 'interrupted'].includes(agent?.status)
@@ -2108,9 +2118,17 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
             enabledTools,
           }),
         ].sort((left, right) => String(left.name || '').localeCompare(String(right.name || '')))
+    // codemode 按场景自动激活：在默认 full 模式下，仅当会话连了 MCP 服务或未启用 bash 时自动激活；
+    // custom 模式完全以插件页勾选为准；移动端与远程执行节点不具备本地 codemode 能力。
+    const autoCodemode =
+      this.capabilities.features.codemode &&
+      !remoteExecutor &&
+      appConfig?.toolMode !== 'custom' &&
+      (stableMcpTools.length > 0 || !enabledTools.includes('bash'))
     const baseToolNames = [
       ...new Set([
         ...enabledTools,
+        ...(autoCodemode ? ['codemode'] : []),
         ...stableMcpTools.map((tool) => tool.name),
         ...pluginTools.map((tool) => tool.name),
       ]),
@@ -2435,18 +2453,22 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
             send: (input) => this.sendSessionMessage(runtimeSessionId, input),
           },
         })
-    // 存档的大块工具输出：和协调工具一样不常驻声明，存档提示里点名它。子代理也用这一个（按调用它的会话读存档）。
+    // 存档的大块工具输出：主会话与子代理都常驻直接声明，截断后模型可直接回查，不必绕 call_tool 或重跑命令。
     const savedOutputTool = createSavedOutputTool({
       store: this.toolOutputs,
       sessionId: runtimeSessionId,
     })
     const savedOutputTools = [savedOutputTool]
-    // 网关也认 Bot 工具：模型没看到某个 bot_* 工具（中转服务丢了声明，或它认定自己没有）而经 call_tool
-    // 按名字调用时照样能用；权限与工具范围仍在 authorize 里检查。
+    // 网关也认 Bot 工具与按需多 Agent 管理工具：即使经 call_tool 按名字调用也照常执行并经过权限校验。
+    const multiAgentManagementTools = multiAgentTools.filter((tool) => tool.name !== 'spawn_agent')
     const callableTools = new Map(
-      [...inheritedCustomTools, ...botTools, ...coordinationTools, ...savedOutputTools].map(
-        (tool) => [tool.name, tool],
-      ),
+      [
+        ...inheritedCustomTools,
+        ...botTools,
+        ...coordinationTools,
+        ...savedOutputTools,
+        ...multiAgentManagementTools,
+      ].map((tool) => [tool.name, tool]),
     )
     // 工具网关：集中管控工具调用（权限审批），
     // 让 Pi 会话通过单一 tool_gateway 工具间接调用应用工具。
@@ -2479,6 +2501,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         ...baseToolNames,
         TOOL_DISCOVERY_NAME,
         TOOL_GATEWAY_NAME,
+        SAVED_OUTPUT_TOOL_NAME,
         ...(this.capabilities.features.goals ? GOAL_TOOL_NAMES : []),
         ...(this.capabilities.features.plans ? PLAN_ALL_TOOL_NAMES : []),
         ...(this.capabilities.features.multiAgent ? MULTI_AGENT_TOOL_NAMES : []),

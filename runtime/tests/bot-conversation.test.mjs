@@ -412,7 +412,7 @@ test('the runtime wires a non-blocking bot conversation', async () => {
   )
   assert.match(
     runtime,
-    /\[\.\.\.inheritedCustomTools, \.\.\.botTools, \.\.\.coordinationTools(?:, \.\.\.\w+)*\]\.map/,
+    /\[\s*\.\.\.inheritedCustomTools,\s*\.\.\.botTools,\s*\.\.\.coordinationTools(?:,\s*\.\.\.\w+)*,?\s*\]\.map/,
   )
   // 对话有工具：Bot 的范围外加 bot_*；只挡有 bot_* 替代的多 Agent、ask_user、定时。
   assert.match(

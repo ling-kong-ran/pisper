@@ -37,13 +37,17 @@ export const AGENT_PROGRESS_HEARTBEAT_MS = 5_000
 const AGENT_REGISTRY_VERSION = 4
 const AGENT_COMPLETION_MARKER = '[Pisper internal agent completion]'
 
-export const MULTI_AGENT_TOOL_NAMES = Object.freeze([
-  'spawn_agent',
+export const MULTI_AGENT_MANAGEMENT_TOOL_NAMES = Object.freeze([
   'list_agents',
   'send_message',
   'followup_task',
   'wait_agent',
   'interrupt_agent',
+])
+
+export const MULTI_AGENT_TOOL_NAMES = Object.freeze([
+  'spawn_agent',
+  ...MULTI_AGENT_MANAGEMENT_TOOL_NAMES,
   'update_team_task',
   'run_team_workflow',
 ])

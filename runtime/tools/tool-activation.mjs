@@ -13,17 +13,13 @@ const HOT_TOOL_SET = new Set([
   ...PLAN_TOOL_NAMES,
   'discover_tools',
   'call_tool',
+  // 只常驻派生入口；wait_agent / send_message 等后续管理工具在会话实际派生子代理或进入 Team 模式后自动激活。
   'spawn_agent',
-  'list_agents',
-  'send_message',
-  'followup_task',
-  'wait_agent',
-  'interrupt_agent',
   // ask_user 常驻可见：代理需要在分歧时直接问，而不是先 discover_tools。
   'ask_user',
   // saved_output 常驻可见：输出被截断存档后模型可直接调用检索或按行续读，避免绕 call_tool 或重跑命令。
   'saved_output',
-  // codemode 在桌面端默认开启；开了就直接声明，脚本才能编排其他工具。
+  // codemode 在按场景自动激活（连 MCP / 无 bash）或插件页手动开启后进入可用工具，随后直接声明。
   'codemode',
   // Bot 对话的经理工具常驻可见（只在 Bot 的对话里可用）。
   ...BOT_CONVERSATION_TOOL_NAMES,
@@ -75,11 +71,15 @@ export function selectedToolNames({
   requestedToolNames = [],
   goalToolNames = [],
   goalActive = false,
+  multiAgentToolNames = [],
+  multiAgentActive = false,
 } = {}) {
   const available = new Set(availableToolNames)
   const names = new Set(hotToolNames(availableToolNames))
   for (const name of promotedToolNames) if (available.has(name)) names.add(name)
   for (const name of requestedToolNames) if (available.has(name)) names.add(name)
   if (goalActive) for (const name of goalToolNames) if (available.has(name)) names.add(name)
+  if (multiAgentActive)
+    for (const name of multiAgentToolNames) if (available.has(name)) names.add(name)
   return [...names]
 }

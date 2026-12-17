@@ -1,10 +1,15 @@
-import { MULTI_AGENT_TOOL_NAMES, PARENT_ONLY_TOOL_NAMES } from '../services/multi-agent-service.mjs'
+import {
+  MULTI_AGENT_MANAGEMENT_TOOL_NAMES,
+  MULTI_AGENT_TOOL_NAMES,
+  PARENT_ONLY_TOOL_NAMES,
+} from '../services/multi-agent-service.mjs'
 import {
   NO_ONE_TO_APPROVE_REASON,
   NO_WAIT_APPROVAL_REASON,
 } from '../services/session-permission-service.mjs'
 import { GOAL_TOOL_NAMES } from '../tools/app/goal.mjs'
 import { ASK_USER_TOOL_NAME } from '../tools/app/ask-user.mjs'
+import { SAVED_OUTPUT_TOOL_NAME } from '../tools/app/saved-output.mjs'
 import { SCHEDULE_TOOL_NAMES } from '../tools/app/schedules.mjs'
 import { WORKFLOW_TOOL_NAMES } from '../tools/app/workflows.mjs'
 import { PLAN_ALL_TOOL_NAMES, PLAN_COMPATIBILITY_TOOL_NAMES } from '../tools/app/plan.mjs'
@@ -14,11 +19,12 @@ import { BOT_CONVERSATION_TOOL_NAMES } from '../tools/app/bot-conversation-tool-
 import { selectedToolNames } from '../tools/tool-activation.mjs'
 import { applyPisperSystemPrompt } from '../prompts/pisper-system-prompt.mjs'
 
-// 限定了工具范围的运行（Bot 的 tools）也始终保留的基础设施：发现与网关本身、计划、目标与提问。
+// 限定了工具范围的运行（Bot 的 tools）也始终保留的基础设施：发现与网关本身、存档回读、计划、目标与提问。
 // 网关只是入口，真正要调用的工具仍按范围检查。
 const SCOPE_INFRA_TOOL_NAMES = [
   TOOL_DISCOVERY_NAME,
   TOOL_GATEWAY_NAME,
+  SAVED_OUTPUT_TOOL_NAME,
   ...PLAN_ALL_TOOL_NAMES,
   ...GOAL_TOOL_NAMES,
   ASK_USER_TOOL_NAME,
@@ -66,11 +72,18 @@ export function runToolBlocker(value) {
 // 工具激活策略：根据目标状态/用户请求动态启用工具，并同步系统提示；执行模式不影响工具集合。
 // 工具在会话中可能被“提升”（promoted）——即模型可直接调用，而非常驻可见。
 export class ToolActivation {
-  constructor({ getSessionMeta, saveSessionMeta, getGoal, promoteTools }) {
+  constructor({
+    getSessionMeta,
+    saveSessionMeta,
+    getGoal,
+    promoteTools,
+    hasSubagents = () => false,
+  }) {
     this.getSessionMeta = getSessionMeta
     this.saveSessionMeta = saveSessionMeta
     this.getGoal = getGoal
     this.promoteTools = promoteTools
+    this.hasSubagents = hasSubagents
   }
 
   // 可选工具集合：基础工具 + 计划兼容工具 + 多 Agent 工具，扣除隔离上下文屏蔽项。
@@ -84,7 +97,7 @@ export class ToolActivation {
     ].filter((name) => !isBlocked(name))
   }
 
-  // 同步目标工具开关：目标激活时启用目标相关工具，否则关闭。
+  // 同步场景工具开关：目标激活时启用目标工具，会话已有子代理或处于 Team 模式时启用多 Agent 管理工具。
   syncGoalTools(value, goal) {
     if (!value?.session) return
     const isBlocked = runToolBlocker(value)
@@ -92,6 +105,7 @@ export class ToolActivation {
       ...(value.baseToolNames || []),
       TOOL_DISCOVERY_NAME,
       TOOL_GATEWAY_NAME,
+      SAVED_OUTPUT_TOOL_NAME,
       ...PLAN_ALL_TOOL_NAMES,
       ...MULTI_AGENT_TOOL_NAMES,
       ...GOAL_TOOL_NAMES,
@@ -99,12 +113,19 @@ export class ToolActivation {
       // Bot 的对话：自己动手的工具按 Bot 的范围，外加它当经理用的 bot_* 工具。
       ...(value.conversationOnly ? BOT_CONVERSATION_TOOL_NAMES : []),
     ].filter((name) => !isBlocked(name))
+    const sessionId = value.session.sessionId || ''
+    const multiAgentActive = Boolean(
+      (sessionId && this.hasSubagents(sessionId)) ||
+      (goal?.status === 'active' && goal?.mode === 'team'),
+    )
     const names = selectedToolNames({
       availableToolNames,
       promotedToolNames: [],
       requestedToolNames: [],
       goalToolNames: GOAL_TOOL_NAMES,
       goalActive: goal?.status === 'active',
+      multiAgentToolNames: MULTI_AGENT_MANAGEMENT_TOOL_NAMES,
+      multiAgentActive,
     })
     value.session.setActiveToolsByName(names)
   }
