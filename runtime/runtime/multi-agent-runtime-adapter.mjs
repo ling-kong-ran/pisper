@@ -358,7 +358,8 @@ export function createMultiAgentRuntime({
       } catch {}
     }
     for (const task of teamWorkflows.readyTasks(sessionId)) {
-      if (!task.autoStart) continue
+      // 前一个 spawn 会再次调度，当前快照中的后续任务可能已经被领取。
+      if (!task.autoStart || !teamWorkflows.taskReady(sessionId, task.id)) continue
       await spawn({
         taskName: task.taskName,
         role: task.role,
@@ -513,7 +514,7 @@ export function createMultiAgentRuntime({
       }
       if (previous?.status === 'completed' && previous.workflowFingerprint === workflowFingerprint)
         return structuredResult(previous.output, options?.schema)
-      if (previous && ['starting', 'running'].includes(previous.status)) {
+      if (previous && (previous.leaseId || ['starting', 'running'].includes(previous.status))) {
         if (previous.workflowFingerprint !== workflowFingerprint)
           throw new Error(`Workflow task ${taskName} is already running with different inputs.`)
         const completed = await waitForTask(previous.id)

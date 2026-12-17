@@ -464,6 +464,48 @@ test('team adapter respawns a congestion-failed task automatically after the bac
   assert.equal(service.findTask('session-1', 'inspect').agentId, 'agent-2')
 })
 
+test('Team does not respawn the fifth agent while it waits for a concurrency slot', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'pisper-team-queued-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const service = new TeamWorkflowService({ path: join(directory, 'teams.json') })
+  await service.init()
+  await service.ensure('session-1', { objective: 'Run five tasks with four slots.' })
+  const spawned = []
+  const runtime = createMultiAgentRuntime({
+    getRuntimeSession: () => ({ sessionId: 'session-1', model: { provider: 'test', id: 'model' } }),
+    multiAgents: {
+      async spawn(input) {
+        spawned.push(input)
+        // Bound recursion even if the scheduler regresses.
+        if (spawned.length > 5) throw new Error('Duplicate dispatch')
+        return {
+          id: `agent-${spawned.length}`,
+          taskName: input.taskName,
+          status: spawned.length === 5 ? 'queued' : 'running',
+        }
+      },
+    },
+    teamWorkflows: service,
+    baseToolNames: [],
+    emitAgentUpdate: () => {},
+  })
+  for (let i = 1; i <= 5; i++)
+    await runtime.spawn({ taskName: `task-${i}`, message: `Run task ${i}.` })
+  await runtime.resume()
+  assert.equal(spawned.length, 5)
+  const queued = service.findTask('session-1', 'task-5')
+  assert.equal(queued.agentId, 'agent-5')
+  assert.equal(queued.status, 'queued')
+  assert.equal(await service.claimTask('session-1', queued.id), null)
+  await assert.rejects(service.updateTask('session-1', queued.id, {}), /busy/)
+  await spawned[0].onTerminal({ id: 'agent-1', status: 'completed' })
+  assert.equal(spawned.length, 5)
+  spawned[4].onProgress({ id: 'agent-5', status: 'running' })
+  await waitFor(() => service.getTask('session-1', queued.id).status === 'running', 'fifth agent')
+  await spawned[4].onTerminal({ id: 'agent-5', status: 'completed' })
+  assert.equal(service.getTask('session-1', queued.id).status, 'completed')
+})
+
 test('expired Team leases fence stale workers and retain full completion evidence', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'pisper-team-lease-fence-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
