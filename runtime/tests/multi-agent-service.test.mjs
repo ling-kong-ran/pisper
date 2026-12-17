@@ -651,9 +651,9 @@ test('unknown or missing tool modes fall back to the full preset with Shell enab
   assert.ok(TOOL_PRESETS.full.includes('bash'))
   // 图像素材工具需要用户显式开启，不能因默认 full 预设而自动暴露给 Agent。
   assert.equal(TOOL_PRESETS.full.includes('image_assets'), false)
-  // codemode 同样只在插件页手动开启后才可用。
-  assert.equal(TOOL_PRESETS.full.includes('codemode'), false)
-  const optIn = new Set(['image_assets', 'codemode'])
+  // codemode 为低风险隔离沙箱（嵌套调用仍逐次审批），默认纳入 full 预设；移动端按 capability 自动隐藏。
+  assert.equal(TOOL_PRESETS.full.includes('codemode'), true)
+  const optIn = new Set(['image_assets'])
   assert.deepEqual(
     new Set(TOOL_PRESETS.full),
     new Set(TOOL_CATALOG.filter((tool) => !optIn.has(tool.id)).map((tool) => tool.id)),

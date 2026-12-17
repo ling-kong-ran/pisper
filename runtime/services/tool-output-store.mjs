@@ -15,9 +15,9 @@ export const TOOL_OUTPUT_LIMITS = Object.freeze({
   sessionBytes: 64 * 1024 * 1024,
   chunkBytes: 4 * 1024,
   snippetBytes: 800,
-  replyBytes: 8 * 1024,
-  readBytes: 16 * 1024,
-  readLines: 400,
+  replyBytes: 6 * 1024,
+  readBytes: 10 * 1024,
+  readLines: 250,
   // 压缩后带回的存档清单。
   noteBytes: 2 * 1024,
   // 存档只在当时有用：超过这么久的删掉。

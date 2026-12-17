@@ -555,9 +555,12 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
           return this.settingsManager
         return SettingsManager.create(skillsCwd, this.dataDir)
       },
-      // codemode 注册后默认不激活，只有插件页开启（进入 tools 列表）才对模型可见。
+      // codemode 在桌面端默认随 full 预设启用，插件页也可单独关闭；移动端因 capability 不具备自动不装。
+      // codemode 必须在 pisperPromptExtension 之前注册：它先向 systemPromptOptions.sections 写入
+      // codemode 小节，随后 pisperPromptExtension 再统一渲染并返回最终 systemPrompt，保证转录与请求一致。
       // Pi 的内置 mcp / tool-search 刻意不装：MCP 与按需工具由 McpService 和 discover_tools 负责。
       extensionFactories: [
+        ...(this.capabilities?.features?.codemode ? [createCodemodeExtension()] : []),
         pisperPromptExtension,
         (pi) =>
           pisperCompactionExtension(pi, {
@@ -573,7 +576,6 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
               Boolean(this.sessions.get(this.toolOutputs.owner(sessionId))?.remoteExecutor),
             store: this.toolOutputs,
           }),
-        ...(this.capabilities?.features?.codemode ? [createCodemodeExtension()] : []),
       ],
       // 内置技能 pisper-component：组件工作室的生成会话用 /skill:pisper-component 显式加载（不进模型自动调用列表）；
       // pisper-subagents：用户让代理写子代理定义时由模型按需加载。

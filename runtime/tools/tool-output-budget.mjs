@@ -14,22 +14,24 @@ import { TOOL_OUTPUT_LIMITS } from '../services/tool-output-store.mjs'
 import { SAVED_OUTPUT_TOOL_NAME } from './app/saved-output.mjs'
 
 export const SHELL_OUTPUT_BUDGET = {
-  maxBytes: 16 * 1024,
-  maxLines: 400,
-  headLines: 100,
-  headBytes: 4 * 1024,
-  tailLines: 300,
-  tailBytes: 12 * 1024,
+  maxBytes: 6 * 1024,
+  maxLines: 160,
+  headLines: 30,
+  headBytes: 1536,
+  tailLines: 80,
+  tailBytes: 3 * 1024,
 }
-export const READ_OUTPUT_BUDGET = { maxLines: 1000, maxBytes: 16 * 1024 }
-export const LISTING_OUTPUT_BUDGET = { maxBytes: 16 * 1024 }
-// 其他工具：超过 maxBytes 就存档，上下文里留开头和结尾。
+export const READ_OUTPUT_BUDGET = { maxLines: 300, maxBytes: 10 * 1024 }
+// 显式传了 limit 时不再完全放任：允许比默认读取更宽，但防止超大 limit 单次灌爆上下文。
+export const READ_EXPLICIT_LIMIT_BUDGET = { maxLines: 1000, maxBytes: 24 * 1024 }
+export const LISTING_OUTPUT_BUDGET = { maxBytes: 6 * 1024, previewBytes: 3 * 1024 }
+// 其他工具（MCP、子代理等）：超过 maxBytes 就存档，上下文里只留精简开头和结尾。
 export const SAVED_OUTPUT_BUDGET = {
-  maxBytes: 16 * 1024,
-  headLines: 60,
-  headBytes: 3 * 1024,
-  tailLines: 20,
-  tailBytes: 1024,
+  maxBytes: 4 * 1024,
+  headLines: 30,
+  headBytes: 1536,
+  tailLines: 10,
+  tailBytes: 512,
 }
 
 const CODING_TOOLS = new Set(['bash', 'read', 'grep', 'find', 'ls'])
@@ -236,10 +238,14 @@ export function compactReadOutput(text, { offset, budget = READ_OUTPUT_BUDGET } 
 }
 
 /**
- * 收紧 grep / find / ls：按字节预算保留前面的结果行，保留 Pi 原有的提示并说明还有多少行没显示。
+ * 收紧 grep / find / ls：超过 maxBytes 时保留开头结果行；提供了 saveOutput 时整份存档并压紧预览，
+ * 模型可再用 saved_output 检索或按行续读；否则仅做字节截断并保留 Pi 原有提示。
  * 返回 null 表示不需要改动。
  */
-export function compactListingOutput(text, { budget = LISTING_OUTPUT_BUDGET } = {}) {
+export async function compactListingOutput(
+  text,
+  { budget = LISTING_OUTPUT_BUDGET, saveOutput = null } = {},
+) {
   if (typeof text !== 'string' || byteLength(text) <= budget.maxBytes) return null
   let body = text
   const notices = []
@@ -249,11 +255,26 @@ export function compactListingOutput(text, { budget = LISTING_OUTPUT_BUDGET } = 
     notices.push(note[1].slice(1, -1))
   }
   const lines = body.split('\n')
-  const kept = takeHead(lines, lines.length, budget.maxBytes)
-  if (kept.length >= lines.length) return null
-  notices.unshift(
-    `Showing ${kept.length} of ${lines.length} lines (${formatSize(budget.maxBytes)} limit). Narrow the path or pattern, or lower limit`,
-  )
+  let savedId = null
+  if (saveOutput) {
+    try {
+      savedId = await saveOutput(body)
+    } catch {
+      savedId = null
+    }
+  }
+  const previewLimit = savedId ? (budget.previewBytes ?? budget.maxBytes) : budget.maxBytes
+  const kept = takeHead(lines, lines.length, previewLimit)
+  if (!savedId && kept.length >= lines.length) return null
+  if (savedId) {
+    notices.unshift(
+      `Showing ${kept.length} of ${lines.length} lines (${formatSize(budget.maxBytes)} limit). ${SAVED_OUTPUT.savedAs(savedId, Math.min(lines.length, kept.length + 1))}`,
+    )
+  } else {
+    notices.unshift(
+      `Showing ${kept.length} of ${lines.length} lines (${formatSize(budget.maxBytes)} limit). Narrow the path or pattern, or lower limit`,
+    )
+  }
   return `${kept.join('\n')}\n\n[${notices.join('. ')}]`
 }
 
@@ -294,6 +315,10 @@ export function previewSavedOutput(text, id, budget = SAVED_OUTPUT_BUDGET) {
 function savedOutputSource(event) {
   const input = event.input && typeof event.input === 'object' ? event.input : {}
   if (event.toolName === 'bash') return { tool: 'bash', label: String(input.command || '') }
+  if (event.toolName === 'grep' || event.toolName === 'find' || event.toolName === 'ls') {
+    const label = [input.pattern, input.path].filter(Boolean).join(' ')
+    return { tool: event.toolName, label }
+  }
   if (event.toolName === 'call_tool')
     return {
       tool: String(input.name || 'call_tool'),
@@ -347,9 +372,12 @@ export function pisperToolOutputBudgetExtension(
       } else if (event.toolName === 'bash')
         next = await compactShellOutput(text, { ...options, saveOutput: save })
       else if (event.toolName === 'read') {
-        if (event.input?.limit === undefined || event.input?.limit === null)
-          next = compactReadOutput(text, { offset: event.input?.offset })
-      } else next = compactListingOutput(text)
+        const hasExplicitLimit = event.input?.limit !== undefined && event.input?.limit !== null
+        next = compactReadOutput(text, {
+          offset: event.input?.offset,
+          budget: hasExplicitLimit ? READ_EXPLICIT_LIMIT_BUDGET : READ_OUTPUT_BUDGET,
+        })
+      } else next = await compactListingOutput(text, { saveOutput: save })
     } catch {
       // 收紧失败（例如临时目录不可写）时退回 Pi 的原始结果，不能让工具调用因此失败。
       return undefined

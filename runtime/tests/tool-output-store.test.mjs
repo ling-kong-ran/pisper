@@ -225,14 +225,28 @@ test('long bash output goes to the session store instead of a temp file', async 
     content: [{ type: 'text', text: `${full}\n\nCommand exited with code 1` }],
   })
   const [head, marker, , status] = result.content[0].text.split('\n\n')
-  assert.equal(head.split('\n').length, 100)
+  assert.equal(head.split('\n').length, 30)
   assert.equal(
     marker,
-    '[600 lines omitted (lines 101-700 of 1000). Full output saved as o1: search it with saved_output {"source":"o1","queries":["..."]} or read lines with {"source":"o1","offset":101} (through call_tool if saved_output is not listed).]',
+    '[890 lines omitted (lines 31-920 of 1000). Full output saved as o1: search it with saved_output {"source":"o1","queries":["..."]} or read lines with {"source":"o1","offset":31} (through call_tool if saved_output is not listed).]',
   )
   assert.equal(status, 'Command exited with code 1')
   assert.equal(await store.text('s', 'o1'), full)
   assert.equal((await store.list('s'))[0].label, 'seq 1 1000')
+
+  // grep 超过预算时也整份存档，列表与检索都能命中完整结果。
+  const grepLines = Array.from(
+    { length: 200 },
+    (_, index) => `src/f-${index}.ts:1: ${'k'.repeat(50)}`,
+  )
+  const grepResult = await hook({
+    toolName: 'grep',
+    input: { pattern: 'kkk', path: 'src' },
+    content: [{ type: 'text', text: grepLines.join('\n') }],
+  })
+  assert.match(grepResult.content[0].text, /Full output saved as o2: search it with saved_output/)
+  assert.equal((await store.list('s'))[1].tool, 'grep')
+  assert.equal((await store.list('s'))[1].label, 'kkk src')
 })
 
 test('the compaction summary ends with the saved outputs, rebuilt rather than copied', async () => {

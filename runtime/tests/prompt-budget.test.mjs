@@ -11,8 +11,10 @@ import { estimateTextTokens } from '../runtime/context-breakdown.mjs'
 
 const appRoot = resolve(process.env.PISPER_TEST_APP_ROOT || '.')
 // 不是目标，是防回涨。确实要加内容就调高，并在变更说明里写清楚为什么值得每次请求都发。
-const SYSTEM_PROMPT_BUDGET = 1100
-const TOOL_DEFINITIONS_BUDGET = 2100
+// codemode 纳入默认 full 预设后，系统提示词增加 codemode 工具引导与命名空间小节（约 +70 tokens），
+// 工具定义增加约 620 tokens（以批处理换取工具结果上下文大幅下降），预算分别上调至 1250 与 2500。
+const SYSTEM_PROMPT_BUDGET = 1250
+const TOOL_DEFINITIONS_BUDGET = 2500
 
 function fakeModel() {
   const requests = []

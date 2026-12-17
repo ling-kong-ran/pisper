@@ -130,6 +130,24 @@ test('a session with bash but no search tools is told to search with bash', () =
   assert.match(input.customPrompt, /Use bash for file operations/)
 })
 
+test('codemode guideline is included via toolGuidelines only when codemode is declared', () => {
+  const guideline =
+    'Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.'
+  const withCodemode = options({
+    selectedTools: ['read', 'codemode'],
+    toolGuidelines: { codemode: [guideline] },
+  })
+  applyPisperPromptOptions(withCodemode, {})
+  assert.equal(withCodemode.customPrompt.split(guideline).length, 2)
+
+  const withoutCodemode = options({
+    selectedTools: ['read'],
+    toolGuidelines: { codemode: [guideline] },
+  })
+  applyPisperPromptOptions(withoutCodemode, {})
+  assert.doesNotMatch(withoutCodemode.customPrompt, /Use codemode to batch/)
+})
+
 test('skills take one line each and hide what the model must not invoke', async () => {
   const prompt = await promptFor(
     options({

@@ -25,6 +25,7 @@ import { effectiveCompactionSettings } from './compaction-policy.mjs'
 import { isCompletedTurnBoundaryMessage } from './session-derivation.mjs'
 import { sessionInputQueueSnapshot, sessionInputQueueRevision } from './session-input-queue.mjs'
 import { buildContextBreakdown } from './context-breakdown.mjs'
+import { projectContextMessages } from './compaction-policy.mjs'
 
 // 活动流长度/思考文本上限：限制实时视图的内存与传输量。
 export const MAX_LIVE_ACTIVITY_ITEMS = 6
@@ -1198,26 +1199,51 @@ export class StreamProjection {
   }
 
   // 上下文各部分的占比：弹层打开时才算。驻留会话不存在时读转录，不为看一眼就把运行时建起来。
+  // 只有模型真实上报过非零用量时才用 usage.tokens 做等比校准；否则保留投影后的本地估算，
+  // 避免 Pi 未折叠估算或工具 grammar 元数据把各分类比例拉偏。
   async getSessionContextBreakdown(id, { mcpAvailable = [] } = {}) {
+    const reportedUsage = (messages, usage) => {
+      if (!usage) return usage
+      let start = 0
+      for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
+        if (messages[index]?.role === 'compactionSummary') {
+          start = index + 1
+          break
+        }
+      }
+      const hasReported = (messages ?? []).slice(start).some((message) => {
+        if (message?.role !== 'assistant' || !message.usage) return false
+        const u = message.usage
+        return (
+          Number(u.totalTokens) > 0 ||
+          Number(u.input) > 0 ||
+          Number(u.output) > 0 ||
+          Number(u.cacheRead) > 0 ||
+          Number(u.cacheWrite) > 0
+        )
+      })
+      return hasReported ? usage : { ...usage, tokens: null }
+    }
     const active = this.sessions().get(id)
     if (active) {
       const { session } = active
       const usage = await this.getSessionContextUsage(id)
       const activeNames = new Set(session.getActiveToolNames?.() ?? [])
       return buildContextBreakdown({
-        messages: session.messages,
+        messages: projectContextMessages(session.messages, { cwd: active.cwd || '' }),
         systemPrompt: session.systemPrompt,
         activeTools: (session.getAllTools?.() ?? []).filter((tool) => activeNames.has(tool.name)),
-        usage,
+        usage: reportedUsage(session.messages, usage),
         mcpAvailable,
       })
     }
     const info = await this.findSessionInfo(id)
     if (!info) return null
     const usage = await this.getSessionContextUsage(id)
+    const storedMessages = this.openStoredSession(info.path).buildSessionContext().messages
     return buildContextBreakdown({
-      messages: this.openStoredSession(info.path).buildSessionContext().messages,
-      usage,
+      messages: projectContextMessages(storedMessages, { cwd: info.cwd || '' }),
+      usage: reportedUsage(storedMessages, usage),
       mcpAvailable,
     })
   }

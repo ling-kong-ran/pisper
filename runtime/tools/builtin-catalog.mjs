@@ -72,7 +72,7 @@ export const BUILTIN_TOOL_CATALOG = [
     source: 'builtin',
   },
   // Pi 的 codemode：脚本本身在无文件、网络、Shell 的沙箱里运行，调用的每个工具照常逐次审批，
-  // 因此按低风险登记；不进默认预设，需要在插件页手动开启。
+  // 因此按低风险登记并纳入默认预设（移动端因缺少 worker+wasm 能力自动隐藏，也可在插件页手动关闭）。
   {
     id: 'codemode',
     name: 'Code Mode',
@@ -97,6 +97,7 @@ export const TOOL_PRESETS = {
     'edit',
     'write',
     'bash',
+    'codemode',
     'skill_create',
     'plugin_create',
     'component_create',

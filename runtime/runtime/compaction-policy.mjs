@@ -1,9 +1,10 @@
 // 压缩策略：包装 Pi 引擎的压缩设置与触发逻辑，加入 Pisper 侧的阈值/预留 token 策略，
 // 并确保压缩发生在回合边界（工具结果落地之后），避免上下文被中途改写。
 import { isAbsolute, resolve } from 'node:path'
-import { SUPERSEDED_READ } from '../prompts/sessions.mjs'
+import { FOLDED_TOOL_RESULT, SUPERSEDED_READ } from '../prompts/sessions.mjs'
 import { compact } from './pi-coding-agent.mjs'
 import { SAVED_OUTPUT } from '../prompts/tools/saved-output.mjs'
+import { savedOutputIdIn } from '../services/tool-output-store.mjs'
 
 export const DEFAULT_COMPACTION_THRESHOLD_PERCENT = 90
 // 下限 10：允许激进压缩策略（小窗口模型/长工具输出场景）；上限 95 保留，
@@ -184,7 +185,8 @@ export function pisperCompactionExtension(
     savedOutputs = async () => null,
   } = {},
 ) {
-  // 压缩保留段的读取去重：只在发给模型的上下文里投影，不改会话文件。
+  // 发送前上下文投影：压缩保留段重复读取去重 + 旧轮次大块工具结果按固定水位线批量折叠，
+  // 只在发给模型的上下文里投影，不改会话文件，且按批次冻结前缀以保护提示词缓存。
   pi.on('context', async (event, context) => {
     let cwd = ''
     try {
@@ -192,7 +194,7 @@ export function pisperCompactionExtension(
     } catch {
       // 扩展上下文已失效时按相对路径原样比较，宁可少去重。
     }
-    const messages = dedupeKeptReads(event.messages, { cwd })
+    const messages = projectContextMessages(event.messages, { cwd })
     return messages === event.messages ? undefined : { messages }
   })
   pi.on('session_before_compact', async (event, context) => {
@@ -424,4 +426,144 @@ export function dedupeKeptReads(messages, { cwd = '' } = {}) {
         }
       : message,
   )
+}
+
+// ---- 压缩保留段的旧工具结果折叠（严格保护提示词缓存）----
+// 仅作用于压缩断点之后保留下来的那一段（摘要之后、时间戳不晚于压缩时刻的消息），
+// 与上面的 dedupeKeptReads 遵守同一条前缀缓存铁律：
+// - 压缩本身就会重建缓存前缀，此时把保留段里除最近 2 条以外的大块历史工具结果折叠成单行占位；
+// - 两次压缩之间该段完全固定，发给模型的历史前缀零变动，100% 保护 Prompt Cache；
+// - 未压缩会话与压缩之后新产生的活跃消息一律不动，绝不中途改写历史前缀。
+
+export const TOOL_FOLD_DEFAULTS = Object.freeze({
+  keepInCompactedSegment: 2,
+  minBytes: 1500,
+  errorMinBytes: 3000,
+})
+
+function formatFoldSize(bytes) {
+  return bytes < 1024 ? `${bytes}B` : `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)}KB`
+}
+
+function foldTargetLabel(toolName, args) {
+  if (!args || typeof args !== 'object') return ''
+  if (toolName === 'read' || toolName === 'edit' || toolName === 'write')
+    return String(args.path || '').trim()
+  if (toolName === 'bash')
+    return String(args.command || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80)
+  if (toolName === 'call_tool') return String(args.name || '').trim()
+  if (toolName === 'grep' || toolName === 'find' || toolName === 'ls')
+    return [args.pattern, args.path]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80)
+  return ''
+}
+
+function firstLinePreview(text) {
+  for (const raw of text.split('\n')) {
+    const clean = raw.replace(/\s+/g, ' ').trim()
+    if (clean) return clean.length > 100 ? `${clean.slice(0, 100)}…` : clean
+  }
+  return ''
+}
+
+function foldedPlaceholder(message, call) {
+  const fullText = message.content.map((part) => part.text).join('\n')
+  const bytes = Buffer.byteLength(fullText, 'utf8')
+  const lines = fullText.split('\n').length
+  const size = formatFoldSize(bytes)
+  const rawTool = String(message.toolName || call?.name || 'tool')
+  const effectiveTool =
+    rawTool === 'call_tool' && call?.arguments?.name ? String(call.arguments.name) : rawTool
+  const savedId = savedOutputIdIn(fullText)
+  if (savedId) return FOLDED_TOOL_RESULT.saved({ tool: effectiveTool, size, lines, savedId })
+  const target = foldTargetLabel(rawTool, call?.arguments)
+  if (rawTool === READ_TOOL && target) return FOLDED_TOOL_RESULT.read({ path: target, size, lines })
+  return FOLDED_TOOL_RESULT.generic({
+    tool: effectiveTool,
+    target: rawTool === 'call_tool' ? '' : target,
+    size,
+    lines,
+    preview: firstLinePreview(fullText),
+  })
+}
+
+/**
+ * 折叠压缩保留段内较早的大块工具结果（不改写压缩之后的活跃消息，零缓存前缀破坏）。
+ * 纯函数：无可折叠项时原样返回同一个数组。
+ * @param {any[]} messages
+ * @param {{ keepInCompactedSegment?: number, minBytes?: number, errorMinBytes?: number }} [options]
+ */
+export function foldAgedToolResults(messages, options = {}) {
+  if (!Array.isArray(messages) || !messages.length) return messages
+  const keepInCompacted =
+    options.keepInCompactedSegment ?? TOOL_FOLD_DEFAULTS.keepInCompactedSegment
+  const minBytes = options.minBytes ?? TOOL_FOLD_DEFAULTS.minBytes
+  const errorMinBytes = options.errorMinBytes ?? TOOL_FOLD_DEFAULTS.errorMinBytes
+
+  let summaryIndex = -1
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === 'compactionSummary') {
+      summaryIndex = index
+      break
+    }
+  }
+  if (summaryIndex < 0) return messages
+  const compactedAt = finiteNumber(messages[summaryIndex].timestamp)
+  if (compactedAt === undefined) return messages
+  let compactedEnd = summaryIndex + 1
+  while (compactedEnd < messages.length) {
+    const timestamp = finiteNumber(messages[compactedEnd]?.timestamp)
+    if (timestamp === undefined || timestamp > compactedAt) break
+    compactedEnd += 1
+  }
+
+  const calls = new Map()
+  const compactedResults = []
+  for (let index = summaryIndex + 1; index < compactedEnd; index += 1) {
+    const message = messages[index]
+    if (message?.role === 'assistant' && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part?.type === 'toolCall' && part.id)
+          calls.set(part.id, { name: part.name, arguments: part.arguments })
+      }
+      continue
+    }
+    if (message?.role === 'toolResult') compactedResults.push(index)
+  }
+
+  if (compactedResults.length <= keepInCompacted) return messages
+  const candidates = compactedResults.slice(0, compactedResults.length - keepInCompacted)
+
+  const replacements = new Map()
+  for (const index of candidates) {
+    const message = messages[index]
+    if (!textOnly(message.content)) continue
+    const fullText = message.content.map((part) => part.text).join('\n')
+    if (fullText.startsWith('[Earlier ')) continue
+    const threshold = message.isError ? errorMinBytes : minBytes
+    if (Buffer.byteLength(fullText, 'utf8') <= threshold) continue
+    replacements.set(index, foldedPlaceholder(message, calls.get(message.toolCallId)))
+  }
+  if (!replacements.size) return messages
+  return messages.map((message, index) =>
+    replacements.has(index)
+      ? { ...message, content: [{ type: 'text', text: replacements.get(index) }] }
+      : message,
+  )
+}
+
+/**
+ * 发给模型前和上下文占比统计共用的消息投影：压缩保留段去重 + 旧工具结果折叠（不改写活跃前缀）。
+ * @param {any[]} messages
+ * @param {{ cwd?: string }} [options]
+ */
+export function projectContextMessages(messages, { cwd = '' } = {}) {
+  return foldAgedToolResults(dedupeKeptReads(messages, { cwd }))
 }

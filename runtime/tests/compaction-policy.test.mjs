@@ -8,10 +8,12 @@ import {
   createCompactionSettingsManager,
   dedupeKeptReads,
   effectiveCompactionSettings,
+  foldAgedToolResults,
   installTurnBoundaryCompaction,
   normalizeCompactionThreshold,
   normalizeCompactionThresholdPercent,
   pisperCompactionExtension,
+  projectContextMessages,
 } from '../runtime/compaction-policy.mjs'
 import {
   compactionThresholdClamped,
@@ -482,4 +484,74 @@ test('the compaction extension projects deduped reads through the context hook',
     { cwd: '/repo' },
   )
   assert.equal(untouched, undefined)
+})
+
+test('aged tool results fold only inside the compacted segment so the live cache prefix never breaks', () => {
+  const big = (tag) => `${tag} header\n${'x'.repeat(2400)}`
+  const buildChain = (count, baseTimestamp = 100) => {
+    const list = []
+    for (let i = 1; i <= count; i += 1) {
+      const id = `c${baseTimestamp}_${i}`
+      const toolName = i === 1 ? 'bash' : i === 2 ? 'read' : 'grep'
+      const args =
+        i === 1
+          ? { command: 'npm test' }
+          : i === 2
+            ? { path: 'src/app.ts' }
+            : { pattern: `p${i}`, path: 'src' }
+      list.push({
+        role: 'assistant',
+        content: [{ type: 'toolCall', id, name: toolName, arguments: args }],
+        timestamp: baseTimestamp + i * 100,
+      })
+      const text =
+        i === 1
+          ? `${big('bash')}\n[Full output saved as o1: search it with saved_output]`
+          : i === 3
+            ? 'short result'
+            : big(`res-${i}`)
+      list.push({
+        role: 'toolResult',
+        toolCallId: id,
+        toolName,
+        content: [{ type: 'text', text }],
+        isError: false,
+        timestamp: baseTimestamp + i * 100 + 1,
+      })
+    }
+    return list
+  }
+
+  // 未压缩会话里无论累积多少工具结果，活跃前缀一字节不改，避免打碎 LLM Prompt Cache。
+  const activeOnly = [{ role: 'user', content: 'work', timestamp: 1 }, ...buildChain(16)]
+  assert.equal(foldAgedToolResults(activeOnly), activeOnly)
+
+  // 压缩保留段内除最后 2 条外的大块工具结果被折叠；之后新增的活跃消息一律不动，前缀持续冻结。
+  const compacted = [
+    { role: 'compactionSummary', summary: 's', timestamp: 5_000 },
+    ...buildChain(5, 100),
+  ]
+  const projected = projectContextMessages(compacted, { cwd: '/repo' })
+  const withMoreActive = [
+    ...compacted,
+    { role: 'user', content: 'next', timestamp: 6_000 },
+    ...buildChain(8, 7_000),
+  ]
+  const projectedLater = projectContextMessages(withMoreActive, { cwd: '/repo' })
+  assert.deepEqual(projectedLater.slice(0, projected.length), projected)
+
+  const resultsOf = (msgs) =>
+    msgs.filter((m) => m.role === 'toolResult').map((m) => m.content[0].text)
+  const keptResults = resultsOf(projected)
+  assert.match(keptResults[0], /^\[Earlier bash output folded .*saved as o1:/)
+  assert.match(keptResults[1], /^\[Earlier read of src\/app\.ts folded/)
+  assert.equal(keptResults[2], 'short result', 'short results stay untouched')
+  // 压缩保留段的最后 2 条完整保留。
+  assert.match(keptResults[3], /^res-4 header/)
+  assert.match(keptResults[4], /^res-5 header/)
+  // 压缩之后新增的 8 条活跃工具结果全部原样保留，不改写前缀。
+  const activeTail = resultsOf(projectedLater).slice(5)
+  assert.equal(activeTail.length, 8)
+  assert.match(activeTail[0], /^bash header/)
+  assert.match(activeTail[1], /^res-2 header/)
 })

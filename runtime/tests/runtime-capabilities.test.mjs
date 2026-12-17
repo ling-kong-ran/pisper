@@ -321,15 +321,15 @@ test('Pi built-in MCP and tool-search extensions stay out of the agent runtime',
   assert.doesNotMatch(loader, /extensions\/index\.js|extensions\/(?:mcp|tool-search)\//)
   const factories = source.match(/extensionFactories: \[([\s\S]*?)\],/)?.[1] || ''
   assert.deepEqual(factories.match(/\b(?:pisper\w+Extension|create\w+Extension)\b/g), [
+    'createCodemodeExtension',
     'pisperPromptExtension',
     'pisperCompactionExtension',
     'createSettleBarrierExtension',
     'pisperToolOutputBudgetExtension',
-    'createCodemodeExtension',
   ])
 })
 
-test('desktop sessions declare codemode only after the plugin is enabled', async (t) => {
+test('desktop sessions enable codemode by default and allow turning it off in custom mode', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'pisper-runtime-codemode-'))
   const capabilities = await resolveRuntimeCapabilities({
     environment: { PISPER_RUNTIME_PROFILE: 'desktop' },
@@ -342,14 +342,7 @@ test('desktop sessions declare codemode only after the plugin is enabled', async
   })
   await runtime.init()
 
-  const plain = await runtime.getOrCreateSession((await runtime.createSession('Plain')).id)
-  assert.equal(plain.session.getActiveToolNames().includes('codemode'), false)
-
-  await writeFile(
-    join(directory, 'pisper.json'),
-    JSON.stringify({ toolMode: 'custom', enabledTools: ['read', 'write', 'codemode'] }),
-  )
-  const scripted = await runtime.getOrCreateSession((await runtime.createSession('Script')).id)
+  const scripted = await runtime.getOrCreateSession((await runtime.createSession('Default')).id)
   assert.ok(scripted.session.getActiveToolNames().includes('codemode'))
   // 嵌套调用钩子随会话创建安装：脚本里的工具调用走 agent.beforeToolCall。
   assert.equal(
@@ -358,4 +351,11 @@ test('desktop sessions declare codemode only after the plugin is enabled', async
     ),
     true,
   )
+
+  await writeFile(
+    join(directory, 'pisper.json'),
+    JSON.stringify({ toolMode: 'custom', enabledTools: ['read', 'write'] }),
+  )
+  const plain = await runtime.getOrCreateSession((await runtime.createSession('Custom')).id)
+  assert.equal(plain.session.getActiveToolNames().includes('codemode'), false)
 })

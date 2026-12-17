@@ -26,3 +26,19 @@ export const QUESTION_CANCELLED = Object.freeze({
 /** @param {string} path */
 export const SUPERSEDED_READ = (path) =>
   `[Earlier read of ${path} omitted: a later read below shows the current content.]`
+
+// 较早轮次的大块工具结果在发给模型前按批次折叠成一行占位，不修改持久化转录。
+export const FOLDED_TOOL_RESULT = Object.freeze({
+  /** @param {{ tool: string, size: string, lines: number, savedId: string }} info */
+  saved: ({ tool, size, lines, savedId }) =>
+    `[Earlier ${tool} output folded (${size}, ${lines} lines). Full output saved as ${savedId}: search it with saved_output {"source":"${savedId}","queries":["..."]} or read lines with {"source":"${savedId}","offset":1} (through call_tool if saved_output is not listed).]`,
+  /** @param {{ path: string, size: string, lines: number }} info */
+  read: ({ path, size, lines }) =>
+    `[Earlier read of ${path} folded (${size}, ${lines} lines). Call read on ${path} again if needed.]`,
+  /** @param {{ tool: string, target: string, size: string, lines: number, preview: string }} info */
+  generic: ({ tool, target, size, lines, preview }) => {
+    const label = target ? `${tool} (${target})` : tool
+    const snippet = preview ? ` Preview: ${preview}` : ''
+    return `[Earlier ${label} result folded (${size}, ${lines} lines).${snippet} Re-run if needed.]`
+  },
+})
