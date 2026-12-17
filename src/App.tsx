@@ -338,6 +338,7 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
   const fontScale = useUiStore((state) => state.fontScale)
   const uiFontSize = useUiStore((state) => state.uiFontSize)
   const codeFontSize = useUiStore((state) => state.codeFontSize)
+  const bundledFonts = useUiStore((state) => state.bundledFonts)
   const radius = useUiStore((state) => state.radius)
   const motion = useUiStore((state) => state.motion)
   const [toastQueue, setToastQueue] = useState<ToastState[]>([])
@@ -418,8 +419,19 @@ function App({ routerState }: { routerState?: () => RouterLocationState }) {
       customAccent,
       uiFontSize,
       codeFontSize,
+      bundledFonts,
     })
-  }, [accent, density, fontScale, motion, radius, customAccent, uiFontSize, codeFontSize])
+  }, [
+    accent,
+    density,
+    fontScale,
+    motion,
+    radius,
+    customAccent,
+    uiFontSize,
+    codeFontSize,
+    bundledFonts,
+  ])
 
   useEffect(() => {
     pageStateStorage.setItem(

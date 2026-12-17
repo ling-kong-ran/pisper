@@ -49,3 +49,49 @@ test('缺失的前端 assets 不回退为 index.html', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('assets 下的内置字体返回对应 font/* MIME 与长期缓存头', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pisper-static-handler-fonts-'))
+  const assets = join(root, 'dist', 'assets')
+  try {
+    await mkdir(assets, { recursive: true })
+    const fixtures = [
+      ['noto-sans-sc-0.woff2', 'font/woff2'],
+      ['katex.woff', 'font/woff'],
+      ['katex.ttf', 'font/ttf'],
+    ]
+    const serve = createStaticHandler(root)
+    for (const [name, expectedType] of fixtures) {
+      await writeFile(join(assets, name), 'font-bytes')
+      const headersPromise = new Promise((resolve) => {
+        const chunks = []
+        const response = {
+          headersSent: false,
+          writeHead(status, headers) {
+            this.headersSent = true
+            this._meta = { status, headers }
+          },
+          once() {},
+          on() {},
+          emit() {},
+          write(chunk) {
+            chunks.push(Buffer.from(chunk))
+            return true
+          },
+          end(chunk) {
+            if (chunk) chunks.push(Buffer.from(chunk))
+            resolve({ ...this._meta, body: Buffer.concat(chunks).toString('utf8') })
+          },
+        }
+        void serve({}, response, new URL(`http://127.0.0.1/assets/${name}`))
+      })
+      const result = await headersPromise
+      assert.equal(result.status, 200)
+      assert.equal(result.headers['Content-Type'], expectedType)
+      assert.equal(result.headers['Cache-Control'], 'public, max-age=31536000, immutable')
+      assert.equal(result.body, 'font-bytes')
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

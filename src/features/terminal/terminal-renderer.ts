@@ -121,10 +121,15 @@ export function createTerminalRenderer(registry: TerminalRegistry, id: string): 
   const observer = new ResizeObserver(schedule)
   const themeObserver = new MutationObserver(() => {
     terminal.options.theme = terminalTheme()
+    const nextFontFamily = terminalFontFamily()
+    if (terminal.options.fontFamily !== nextFontFamily) {
+      terminal.options.fontFamily = nextFontFamily
+      schedule()
+    }
   })
   themeObserver.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ['data-theme'],
+    attributeFilter: ['data-theme', 'data-bundled-fonts'],
   })
   const unsubscribe = registry.subscribeEvents((event) => {
     if (event.terminalId === id && event.type === 'output') replay()

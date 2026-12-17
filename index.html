@@ -51,6 +51,7 @@
         root.dataset.motion = ['system', 'full', 'reduced'].includes(stored.motion)
           ? stored.motion
           : 'system'
+        root.dataset.bundledFonts = stored.bundledFonts === false ? 'off' : 'on'
         const storedLanguage = localStorage.getItem('pisper-language')
         document.documentElement.lang = storedLanguage === 'en-US' ? 'en-US' : 'zh-CN'
       } catch {}

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
   normalizeTypographyPreferences,
   parseFontSizeDraft,
 } from '../../src/lib/typography-preferences.ts'
-import { uiTextSizes } from '../../src/app/ui-preferences.ts'
+import { applyUiPreferenceAttributes, uiTextSizes } from '../../src/app/ui-preferences.ts'
 
 test('numeric typography restores legacy scale while keeping code size independent', () => {
   for (const [fontScale, uiFontSize] of [
@@ -78,21 +79,87 @@ test('the existing page-state key persists independent sizes and migrates older 
     const { useUiStore: store } = await import('../../src/stores/ui-store.ts')
     assert.equal(store.getState().uiFontSize, 14.5)
     assert.equal(store.getState().codeFontSize, 12)
+    assert.equal(store.getState().bundledFonts, true)
     assert.equal(store.getState().theme, 'dark')
     store.getState().setUiFontSize(16)
     store.getState().setCodeFontSize(24)
+    store.getState().setBundledFonts(false)
     await store.persist.rehydrate()
     assert.equal(store.getState().uiFontSize, 16)
     assert.equal(store.getState().codeFontSize, 24)
+    assert.equal(store.getState().bundledFonts, false)
     assert.equal(JSON.parse(values.get('pisper-ui')).version, 3)
     store.getState().resetAppearance()
     assert.equal(store.getState().uiFontSize, 14)
     assert.equal(store.getState().codeFontSize, 12)
+    assert.equal(store.getState().bundledFonts, true)
     assert.deepEqual([...values.keys()], ['pisper-ui'])
   } finally {
     for (const [key, descriptor] of Object.entries(previous)) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor)
       else delete globalThis[key]
     }
+  }
+})
+
+test('bundled fonts attribute, CSS stacks, and OFL attribution stay wired together', async () => {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const dataset = {}
+  const properties = new Map()
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      documentElement: {
+        dataset,
+        style: { setProperty: (name, value) => properties.set(name, value) },
+      },
+      getElementById: () => null,
+    },
+  })
+  try {
+    applyUiPreferenceAttributes({
+      accent: 'neutral',
+      density: 'comfortable',
+      fontScale: 'default',
+      motion: 'system',
+      radius: 'default',
+      bundledFonts: true,
+    })
+    assert.equal(dataset.bundledFonts, 'on')
+
+    applyUiPreferenceAttributes({
+      accent: 'neutral',
+      density: 'comfortable',
+      fontScale: 'default',
+      motion: 'system',
+      radius: 'default',
+      bundledFonts: false,
+    })
+    assert.equal(dataset.bundledFonts, 'off')
+  } finally {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument)
+    else delete globalThis.document
+  }
+
+  const [styles, html, about] = await Promise.all([
+    readFile('src/index.css', 'utf8'),
+    readFile('index.html', 'utf8'),
+    readFile('src/features/config/AboutSettings.tsx', 'utf8'),
+  ])
+  assert.match(styles, /@import "@fontsource-variable\/noto-sans-sc";/)
+  assert.match(styles, /font-family:\s*'Geist Variable'/)
+  assert.match(styles, /font-family:\s*'JetBrains Mono Variable'/)
+  assert.match(styles, /--app-font-family:\s*"Geist Variable",\s*"Noto Sans SC Variable"/)
+  assert.match(styles, /--font-code-family:\s*"JetBrains Mono Variable",\s*"Noto Sans SC Variable"/)
+  assert.match(
+    styles,
+    /:root\[data-bundled-fonts='off'\]\s*\{[\s\S]*--app-font-family:\s*var\(--system-sans-font-family\);[\s\S]*--font-code-family:\s*var\(--system-code-font-family\);/,
+  )
+  assert.match(
+    html,
+    /root\.dataset\.bundledFonts\s*=\s*stored\.bundledFonts === false \? 'off' : 'on'/,
+  )
+  for (const token of ['Geist', 'JetBrains Mono', 'Noto Sans SC', 'SIL OFL 1.1']) {
+    assert.ok(about.includes(token), `AboutSettings 缺少字体署名关键字: ${token}`)
   }
 })

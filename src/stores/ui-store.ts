@@ -29,6 +29,7 @@ export const DEFAULT_UI_PREFERENCES = {
   fontScale: 'default',
   uiFontSize: UI_FONT_SIZE.default,
   codeFontSize: CODE_FONT_SIZE.default,
+  bundledFonts: true,
   radius: 'default',
   motion: 'system',
 } as const satisfies {
@@ -39,6 +40,7 @@ export const DEFAULT_UI_PREFERENCES = {
   fontScale: FontScale
   uiFontSize: number
   codeFontSize: number
+  bundledFonts: boolean
   radius: RadiusMode
   motion: MotionMode
 }
@@ -53,6 +55,7 @@ type UiState = {
   fontScale: FontScale
   uiFontSize: number
   codeFontSize: number
+  bundledFonts: boolean
   radius: RadiusMode
   motion: MotionMode
   setTheme: (theme: ThemeMode) => void
@@ -64,6 +67,7 @@ type UiState = {
   setFontScale: (fontScale: FontScale) => void
   setUiFontSize: (size: number) => void
   setCodeFontSize: (size: number) => void
+  setBundledFonts: (bundledFonts: boolean) => void
   setRadius: (radius: RadiusMode) => void
   setMotion: (motion: MotionMode) => void
   resetAppearance: () => void
@@ -78,6 +82,7 @@ type PersistedUiState = Pick<
   | 'fontScale'
   | 'uiFontSize'
   | 'codeFontSize'
+  | 'bundledFonts'
   | 'radius'
   | 'motion'
 >
@@ -123,6 +128,7 @@ export const useUiStore = create<UiState>()(
       },
       setCodeFontSize: (size) =>
         set({ codeFontSize: normalizeTypographyPreferences({ codeFontSize: size }).codeFontSize }),
+      setBundledFonts: (bundledFonts) => set({ bundledFonts }),
       setRadius: (radius) => set({ radius }),
       setMotion: (motion) => set({ motion }),
       resetAppearance: () => set(DEFAULT_UI_PREFERENCES),
@@ -137,6 +143,10 @@ export const useUiStore = create<UiState>()(
           ...DEFAULT_UI_PREFERENCES,
           ...stored,
           ...normalizeTypographyPreferences(stored),
+          bundledFonts:
+            typeof stored.bundledFonts === 'boolean'
+              ? stored.bundledFonts
+              : DEFAULT_UI_PREFERENCES.bundledFonts,
           // v3 迁移把旧中性档统一改为当时的默认 blue；之后默认值改为石墨，但这里仍按
           // v3 的结果迁移（缺省也视为 blue），保证升级用户看到的强调色不变。
           accent:
@@ -155,6 +165,7 @@ export const useUiStore = create<UiState>()(
         fontScale,
         uiFontSize,
         codeFontSize,
+        bundledFonts,
         radius,
         motion,
       }) => ({
@@ -165,6 +176,7 @@ export const useUiStore = create<UiState>()(
         fontScale,
         uiFontSize,
         codeFontSize,
+        bundledFonts,
         radius,
         motion,
       }),
@@ -187,6 +199,8 @@ export const useUiStore = create<UiState>()(
           customAccent: stored?.customAccent ?? current.customAccent,
           ...normalizeTypographyPreferences(stored),
           fontScale: legacyFontScale(normalizeTypographyPreferences(stored).uiFontSize),
+          bundledFonts:
+            typeof stored?.bundledFonts === 'boolean' ? stored.bundledFonts : current.bundledFonts,
           radius: stored?.radius ?? current.radius,
           motion: stored?.motion ?? current.motion,
         }

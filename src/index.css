@@ -2,6 +2,8 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "streamdown/styles.css";
+/* Noto Sans SC Variable 已按 Google Fonts unicode-range 切分为按需分片，浏览器只下载页面实际出现的汉字分片。 */
+@import "@fontsource-variable/noto-sans-sc";
 
 @source "./**/*.{ts,tsx}";
 @source "../index.html";
@@ -12,14 +14,31 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Geist 只承担拉丁字符：只声明 latin 子集并限定 unicode-range，中文永远落到系统 CJK 字体，
-   既不下载无用字形，也不让中文字形被 Web 字体替换。 */
+/* Geist 只承担拉丁字符：只声明 latin 子集并限定 unicode-range，中文交由后续的 Noto Sans SC Variable 承担。 */
 @font-face {
   font-family: 'Geist Variable';
   font-style: normal;
   font-display: swap;
   font-weight: 100 900;
   src: url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* JetBrains Mono 承担代码、命令、路径与终端的拉丁字符（latin + latin-ext），保证三端字宽与对齐一致。 */
+@font-face {
+  font-family: 'JetBrains Mono Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-ext-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'JetBrains Mono Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2-variations');
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
@@ -42,8 +61,10 @@
   --pisper-safe-area-right: env(safe-area-inset-right, 0px);
   --pisper-safe-area-bottom: env(safe-area-inset-bottom, 0px);
   --pisper-safe-area-left: env(safe-area-inset-left, 0px);
-  /* 拉丁字符用 Geist（见文件头 @font-face 的 unicode-range），中文回退系统 CJK 字体。 */
-  --app-font-family: "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --system-sans-font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --system-code-font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  /* 拉丁字符用 Geist（见文件头 @font-face 的 unicode-range），中文按需分片加载 Noto Sans SC，其余回退系统字体。 */
+  --app-font-family: "Geist Variable", "Noto Sans SC Variable", var(--system-sans-font-family);
   font-family: var(--app-font-family);
   color: var(--text);
   background: var(--app-chrome);
@@ -232,8 +253,8 @@
   --font-ui-weight: 400;
   --font-content-family: var(--app-font-family);
   --font-content-size: 16px;
-  /* 等宽只用于机器输出（尾巴、命令、路径、计数、时长），中文一律不用等宽。 */
-  --font-code-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  /* 等宽用于代码、命令、路径、计数与终端；拉丁用 JetBrains Mono，内嵌中文回退到 Noto Sans SC。 */
+  --font-code-family: "JetBrains Mono Variable", "Noto Sans SC Variable", var(--system-code-font-family);
   --font-code-size: 12.5px;
   --app-message-font-size: var(--font-content-size);
   /* 角色：xs 元信息 / sm 密集控件 / base 卡片标题 / lg 面板 h1 / xl 桌面页 h1 / 2xl 手机 h1 / 3xl 数字主值。 */
@@ -589,6 +610,12 @@
 }
 :root[data-font-scale='large'] {
   --ui-font-size: 14.5px;
+}
+
+/* 关闭内置字体时切回纯系统字体栈；未被引用的 @font-face 不会触发字体分片加载。 */
+:root[data-bundled-fonts='off'] {
+  --app-font-family: var(--system-sans-font-family);
+  --font-code-family: var(--system-code-font-family);
 }
 
 /* 圆角档位：Tailwind rounded-* 由 --radius-scale 统一缩放，存量 --r-* 按相同比例取整。 */

@@ -1,6 +1,6 @@
 // 关于页集中展示版本、项目链接与许可证，并把社区支持入口放在用户主动查看的位置。
 import type { MouseEvent } from 'react'
-import { Code2, ExternalLink, Scale, Star, type LucideIcon } from 'lucide-react'
+import { Code2, ExternalLink, Scale, Star, Type, type LucideIcon } from 'lucide-react'
 import { useI18n } from '@/app/use-i18n'
 import type { Notify } from '@/app/route-context'
 import { Button } from '@/components/ui/button'
@@ -17,6 +17,24 @@ import {
 const BUILD_VERSION = import.meta.env.VITE_APP_VERSION || '0.0.0'
 const REPOSITORY_URL = 'https://github.com/ling-kong-ran/pisper'
 const LICENSE_URL = `${REPOSITORY_URL}/blob/release/LICENSE`
+// 内置字体均采用 SIL Open Font License 1.1，需在关于页展示作者与许可署名。
+const BUNDLED_FONT_LICENSES = [
+  {
+    name: 'Geist',
+    attribution: 'Copyright 2024 The Geist Project Authors (Vercel) · SIL OFL 1.1',
+    href: 'https://github.com/vercel/geist-font',
+  },
+  {
+    name: 'JetBrains Mono',
+    attribution: 'Copyright 2020 The JetBrains Mono Project Authors (JetBrains) · SIL OFL 1.1',
+    href: 'https://github.com/JetBrains/JetBrainsMono',
+  },
+  {
+    name: 'Noto Sans SC',
+    attribution: 'Copyright Google Inc. · SIL OFL 1.1',
+    href: 'https://github.com/notofonts/noto-cjk',
+  },
+] as const
 
 function AboutLink({
   href,
@@ -104,6 +122,25 @@ export function AboutSettings({ update, notify }: { update: AppUpdateController;
             value="MIT License"
             onClick={openLink}
           />
+        </SettingsGroup>
+      </section>
+
+      <section data-config-card="about-fonts">
+        <SectionTitle
+          title={t('config:aboutSettings.fontLicenses')}
+          className="mb-3 text-[15px] leading-6 font-medium text-content"
+        />
+        <SettingsGroup>
+          {BUNDLED_FONT_LICENSES.map((font) => (
+            <AboutLink
+              key={font.name}
+              href={font.href}
+              icon={Type}
+              label={font.name}
+              value={font.attribution}
+              onClick={openLink}
+            />
+          ))}
         </SettingsGroup>
       </section>
 

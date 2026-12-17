@@ -327,6 +327,7 @@ export function InterfaceSettings({
     customAccent,
     uiFontSize,
     codeFontSize,
+    bundledFonts,
     radius,
     motion,
     setTheme,
@@ -335,6 +336,7 @@ export function InterfaceSettings({
     setCustomAccent,
     setUiFontSize,
     setCodeFontSize,
+    setBundledFonts,
     setRadius,
     setMotion,
     resetAppearance,
@@ -355,6 +357,7 @@ export function InterfaceSettings({
     customAccent !== DEFAULT_UI_PREFERENCES.customAccent ||
     uiFontSize !== DEFAULT_UI_PREFERENCES.uiFontSize ||
     codeFontSize !== DEFAULT_UI_PREFERENCES.codeFontSize ||
+    bundledFonts !== DEFAULT_UI_PREFERENCES.bundledFonts ||
     radius !== DEFAULT_UI_PREFERENCES.radius ||
     motion !== DEFAULT_UI_PREFERENCES.motion
   const update =
@@ -606,6 +609,18 @@ export function InterfaceSettings({
                     label={t('config:interfaceSettings.codeFontSize')}
                     value={codeFontSize}
                     onCommit={update(setCodeFontSize)}
+                  />
+                }
+              />
+              <SettingsRow
+                title={t('config:interfaceSettings.bundledFonts')}
+                description={t('config:interfaceSettings.bundledFontsDescription')}
+                control={
+                  <Switch
+                    checked={bundledFonts}
+                    onCheckedChange={update(setBundledFonts)}
+                    aria-label={t('config:interfaceSettings.bundledFonts')}
+                    data-setting="bundled-fonts"
                   />
                 }
               />

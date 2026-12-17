@@ -19,6 +19,7 @@ export type UiPreferenceAttributes = {
   customAccent?: string
   uiFontSize?: number
   codeFontSize?: number
+  bundledFonts?: boolean
 }
 
 const CUSTOM_ACCENT_STYLE_ID = 'pisper-custom-accent-style'
@@ -53,6 +54,7 @@ export function applyUiPreferenceAttributes(preferences: UiPreferenceAttributes)
   root.dataset.fontScale = preferences.fontScale
   root.dataset.motion = preferences.motion
   root.dataset.radius = preferences.radius
+  root.dataset.bundledFonts = preferences.bundledFonts === false ? 'off' : 'on'
   const typography = normalizeTypographyPreferences(
     preferences.uiFontSize === undefined
       ? { fontScale: preferences.fontScale, codeFontSize: preferences.codeFontSize }

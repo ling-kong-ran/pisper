@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url'
 const KIB = 1024
 
 export const BUNDLE_BUDGETS = {
-  // Quiet Precision 重设计后样式收敛到约 79 KiB，预算同步下调以锁住收益，保留约 3 KiB 余量。
-  totalCssGzip: 82 * KIB,
+  // Quiet Precision 重设计后样式收敛到约 79 KiB；内置 Noto Sans SC Variable 的按需 unicode-range 分片表
+  // 新增约 30 KiB gzip（总计约 108.4 KiB），预算相应上调到 112 KiB，保留约 3.6 KiB 余量。
+  totalCssGzip: 112 * KIB,
   // 移动端恢复门禁保留在统一请求层，入口只增加极小的按需加载开销。
   // 状态栏新增连接探针与重连提示（自适应轮询 + 内置 toast）后，入口文件小幅增长。
   entryFileGzip: 57 * KIB + 384,
@@ -16,7 +17,8 @@ export const BUNDLE_BUDGETS = {
   // 其后新增的界面文案、终端 P 品牌标与移动端判断又增加约 1.9 KiB（约 301.8 KiB），预留约 2.2 KiB 余量。
   // 实验功能（设置分区、开关 Hook）与 Bots 路由、侧栏懒加载入口进入启动面后贴线（约 304.03 KiB），上调 1 KiB。
   // 压缩阈值的模式文案与「压缩期间已排队」提示进入 i18n 启动包后约 312.57 kB，再留 1 KiB。
-  entryStaticJsGzip: 306 * KIB,
+  // 内置字体开关状态与双语文案（设置项 + 关于页字体许可标题）进入启动面后约 313.66 kB，再留约 1.7 kB。
+  entryStaticJsGzip: 308 * KIB,
   markdownSurfaceGzip: 330 * KIB,
   largestJsGzip: 245 * KIB,
   chunks: {
