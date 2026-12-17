@@ -874,7 +874,12 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       saveSessionMeta: () => this.saveSessionMeta(),
       getGoal: (id) => this.goals.get(id),
       promoteTools: (value, names) => this.promoteSessionTools(value, names),
-      hasSubagents: (id) => this.multiAgents.list(id).length > 0 || this.teamWorkflows.isActive(id),
+      hasSubagents: (id) =>
+        Boolean(
+          this.multiAgents?.list?.(id)?.length ||
+          this.multiAgents?.summaries?.(id)?.length ||
+          this.teamWorkflows?.isActive?.(id),
+        ),
     })
     this.lifecycleState = {}
     for (const property of [
@@ -1262,14 +1267,14 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
 
   // Agent 状态更新：把多 Agent 摘要同步进实时状态，并推送给前端活动流。
   emitAgentUpdate(sessionId, agent, send = this.agentEmitters.get(sessionId)) {
-    const activeRuntime = this.sessions.get(sessionId)
+    const activeRuntime = this.sessions?.get?.(sessionId)
     if (
       activeRuntime?.session &&
       !activeRuntime.conversationOnly &&
       !activeRuntime.session.getActiveToolNames?.().includes('wait_agent')
     ) {
       // 首次派生出子代理时立即展开 wait_agent / send_message 等管理工具，供下一轮直接使用。
-      this.syncGoalTools(activeRuntime, this.goals.get(sessionId))
+      this.syncGoalTools?.(activeRuntime, this.goals?.get?.(sessionId))
     }
     if (
       this.sideChats?.isSideChat(sessionId) &&
