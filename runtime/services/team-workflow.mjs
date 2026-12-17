@@ -714,7 +714,8 @@ export class TeamWorkflowService {
   taskReady(sessionId, taskId) {
     const team = this.state.teams[String(sessionId || '')]
     const task = team?.tasks[String(taskId || '')]
-    if (!team || !task || team.status !== 'active') return false
+    // queued 既可能待派发，也可能是已领取的 Agent 在等并发槽。后者不能再次领取。
+    if (!team || !task || team.status !== 'active' || task.leaseId) return false
     return ['queued', 'blocked'].includes(task.status) && dependenciesComplete(team, task)
   }
 
@@ -772,9 +773,7 @@ export class TeamWorkflowService {
   ) {
     const team = this.state.teams[String(sessionId || '')]
     const task = team?.tasks[String(taskId || '')]
-    if (!team || !task || team.status !== 'active') return null
-    if (!['queued', 'blocked'].includes(task.status) || !dependenciesComplete(team, task))
-      return null
+    if (!this.taskReady(sessionId, taskId)) return null
     const now = this.now()
     task.status = 'starting'
     task.leaseId = String(leaseId)
@@ -930,7 +929,7 @@ export class TeamWorkflowService {
     const task = team?.tasks[String(taskId || '')]
     if (!team || !task || team.status !== 'active')
       throw pisperError('unavailable', 'task', 'no active team task')
-    if (['starting', 'running'].includes(task.status))
+    if (task.leaseId || ['starting', 'running'].includes(task.status))
       throw pisperError('busy', 'task', 'interrupt it before changing its graph entry')
     const previousName = task.taskName
     const nextName = taskName === undefined ? previousName : normalizeName(taskName)
