@@ -1,6 +1,6 @@
 # 实验功能页设计草案
 
-状态：L1、L2 已实现（2026-11-03）。L1：`shared/beta-features.mjs`、`/api/settings/beta-features`、`runtime/tests/beta-features.test.mjs`；L2：本目录的设置页、`beta-features-store.ts`、`public.ts`（`LabsSettings`、`useBetaFeature`）、`runtime/tests/labs-settings.test.mjs`。清单里现在有 `bots`（B4 加入，文案在 `LabsSettings.tsx` 的 `FEATURE_COPY`）；其他 Feature 经 `public-flags.ts` 取 `useBetaFeature`，不连带加载设置页。以代码、测试为准并同步修订本文。
+状态：L1、L2 已实现（2026-11-03）。L1：`shared/beta-features.mjs`、`/api/settings/beta-features`、`runtime/tests/beta-features.test.mjs`；L2：本目录的设置页、`beta-features-store.ts`、`public.ts`（`LabsSettings`、`useBetaFeature`）、`runtime/tests/labs-settings.test.mjs`。`bots` 已毕业并从清单移除（id 不得复用），当前清单为空，设置里自动隐藏“实验功能”分区，等待下一个实验功能加入；其他 Feature 经 `public-flags.ts` 取 `useBetaFeature`，不连带加载设置页。以代码、测试为准并同步修订本文。
 
 与设计稿的差异：保存失败用共用的中性失败提示（`FeatureAlert`），不用红字——规格 v2 规定红色只留给删除按钮和表单字段错误。
 

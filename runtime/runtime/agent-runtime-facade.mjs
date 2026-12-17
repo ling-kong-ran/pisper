@@ -1343,12 +1343,6 @@ export class AgentRuntimeFacade {
       })
     this.betaFeatureWrite = write
     await write
-    // Bot 的会话只在 Bots 打开时出现在列表与看板上：开关一变就让在线的看板重算这些会话
-    // （关掉的发 removed，打开的发卡片），并通知目录重读，界面不用刷新。
-    if (this.bots) {
-      for (const sessionId of this.botSessionProjects().keys()) this.boardEvents?.touch(sessionId)
-      this.boardEvents?.catalogChanged()
-    }
     return this.getBetaFeatures()
   }
 
@@ -1439,10 +1433,9 @@ export class AgentRuntimeFacade {
     return this.multiAgents.interrupt(sessionId, agentId, "Stopped at the user's request.")
   }
 
-  // 会话属于哪个 Bot（Bots 实验功能关着时一律不算）：运行时据此套用 Bot 的指令、工具范围与隔离上下文。
+  // 会话属于哪个 Bot：运行时据此套用 Bot 的指令、工具范围与隔离上下文。
   botForSession(sessionId) {
     if (!sessionId || !this.bots || !this.capabilities.features.bots) return null
-    if (!this.isBetaFeatureEnabled('bots')) return null
     // 每次权限判断都会问到这里：按会话直接找，不把全部 Bot 拷贝一遍。
     // 一个 Bot 有好几条会话：它自己的长期对话，加上它在各个群里的席位会话（R0）。
     const seat = this.rooms?.seatOfSession(sessionId)
@@ -2244,7 +2237,7 @@ export class AgentRuntimeFacade {
   }
 
   // C6 主动（默认关）：每分钟看一眼开了主动的 Bot，空闲且到点时做只读巡看或写每日简报。
-  // 计时器由运行时持有（startBotProactiveTimer / dispose 清掉）；实验功能关着时什么都不做。
+  // 计时器由运行时持有（startBotProactiveTimer / dispose 清掉）；不支持 Bots 能力时什么都不做。
   async botProactiveTick(now = Date.now()) {
     if (this.proactiveTickRunning) return []
     this.proactiveTickRunning = true
@@ -2256,8 +2249,7 @@ export class AgentRuntimeFacade {
   }
 
   async runProactiveTick(now) {
-    if (!this.bots || !this.capabilities.features.bots || !this.isBetaFeatureEnabled('bots'))
-      return []
+    if (!this.bots || !this.capabilities.features.bots) return []
     const started = []
     for (const bot of this.bots.list()) {
       const proactive = bot.proactive || {}
@@ -2769,10 +2761,10 @@ export class AgentRuntimeFacade {
     return this.botMemory.forget(this.requireBot(botId).id, { id: entryId })
   }
 
-  // 渠道与定时任务用的 Bot 接口（B3）：都在 Bots 实验功能打开时才生效。
+  // 渠道与定时任务用的 Bot 接口（B3）：Runtime 具备 Bots 能力时生效。
   botChannelAdapter() {
     return {
-      enabled: () => Boolean(this.capabilities.features.bots && this.isBetaFeatureEnabled('bots')),
+      enabled: () => Boolean(this.capabilities.features.bots),
       list: () => this.bots?.list() || [],
       get: (id) => this.bots?.get(id) || null,
       activity: (botId, source) => {
@@ -2836,7 +2828,7 @@ export class AgentRuntimeFacade {
   // B5：从聊天里对 Bot 说的话，回复回到同一个聊天。回推失败只记日志，不影响会话。
   notifyBotChat(source, text) {
     if (!text || source?.kind !== 'channel' || !source.platform || !source.peerId) return
-    if (!this.capabilities.features.bots || !this.isBetaFeatureEnabled('bots')) return
+    if (!this.capabilities.features.bots) return
     return this.channels
       ?.sendToChat(source.platform, source.peerId, text, source)
       .catch((error) =>

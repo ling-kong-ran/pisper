@@ -10,7 +10,8 @@ import { useI18n } from '@/app/use-i18n'
 import { PageState } from '@/components/app/PageState'
 import { Button } from '@/components/ui/button'
 import { usePhoneShell } from '@/hooks/usePhoneShell'
-import { useBetaFeature } from '@/features/labs/public-flags'
+import { useRuntimeCapabilitiesStore } from '@/stores/runtime-capabilities-store'
+import { runtimeFeatureAvailable } from '@/types/runtime-capabilities'
 import { BotDeleteSection } from './BotDeleteSection'
 import { BotDetails } from './BotDetails'
 import { useBotsPolling, useBotsStore } from './bots-store'
@@ -25,7 +26,10 @@ const HEADER_CLASS =
 export function BotsPage({ notify, phoneLeading }: { notify: Notify; phoneLeading?: ReactNode }) {
   const { t } = useI18n()
   const phone = usePhoneShell()
-  const enabled = useBetaFeature('bots')
+  const capabilitiesLoaded = useRuntimeCapabilitiesStore((state) => state.loaded)
+  const enabled = useRuntimeCapabilitiesStore((state) =>
+    runtimeFeatureAvailable(state.capabilities, 'bots'),
+  )
   const { botId = '' } = useParams()
   const navigate = useNavigate()
   const bots = useBotsStore((state) => state.bots)
@@ -46,13 +50,14 @@ export function BotsPage({ notify, phoneLeading }: { notify: Notify; phoneLeadin
       node
     )
 
+  if (!capabilitiesLoaded)
+    return framed(<PageState kind="loading" title={t('bots:page.loading')} />)
   if (!enabled)
     return framed(
       <PageState
         kind="empty"
-        title={t('bots:page.disabledTitle')}
-        description={t('bots:page.disabledDescription')}
-        action={<Button onClick={() => navigate('/config/labs')}>{t('bots:page.openLabs')}</Button>}
+        title={t('bots:page.unavailableTitle')}
+        description={t('bots:page.unavailableDescription')}
       />,
     )
   if (!loaded) return framed(<PageState kind="loading" title={t('bots:page.loading')} />)

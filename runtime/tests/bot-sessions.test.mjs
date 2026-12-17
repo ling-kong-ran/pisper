@@ -416,18 +416,16 @@ test('every turn in a bot session runs with the bot scope, prompt and isolation'
     source,
     /appendSystemPrompt: \[\s*conversationOnly \? botConversationPrompt\(bot\) : botSystemPrompt\(bot\),[\s\S]{0,200}?this\.roomSeatPromptFor\?\.\(runtimeSessionId, bot\) \|\| '',\s*\]/,
   )
-  // 关掉 Bots 实验功能后不再套用。
+  // Runtime 不支持 Bots 时不再套用。
   const runtime = fakeRuntime({ bots: [bot('小橙', { threadSessionId: 'existing' })] })
   assert.equal(runtime.botForSession('existing')?.id, '小橙')
-  runtime.isBetaFeatureEnabled = () => false
+  runtime.capabilities.features.bots = false
   assert.equal(runtime.botForSession('existing'), null)
 })
 
-test('the session route opens a bot behind the Labs gate', async () => {
-  let enabled = false
+test('the session route opens a bot behind the capability gate', async () => {
   const runtime = {
-    capabilities: { features: { bots: true } },
-    isBetaFeatureEnabled: () => enabled,
+    capabilities: { features: { bots: false } },
     ensureBotSession: async (id) => `thread-of-${id}`,
   }
   const handler = createApiHandler(runtime)
@@ -457,8 +455,9 @@ test('the session route opens a bot behind the Labs gate', async () => {
     )
     return { status: output.status, body: JSON.parse(output.body) }
   }
-  assert.equal((await respond('/api/bots/bot_1/session')).body.code, 'beta_feature_disabled')
-  enabled = true
+  const blocked = await respond('/api/bots/bot_1/session')
+  assert.deepEqual([blocked.status, blocked.body.capability], [409, 'bots'])
+  runtime.capabilities.features.bots = true
   assert.deepEqual(await respond('/api/bots/bot_1/session'), {
     status: 200,
     body: { sessionId: 'thread-of-bot_1' },

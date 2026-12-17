@@ -127,8 +127,7 @@ async function proactiveRuntime(dataDir, { busy = false, flag = true } = {}) {
     calls,
     agents,
     value,
-    capabilities: { features: { bots: true } },
-    isBetaFeatureEnabled: () => flag,
+    capabilities: { features: { bots: flag } },
     bots: { list: () => [BOT], get: () => BOT },
     botForSession: () => BOT,
     botProactive: new BotProactiveStore({ dataDir }),
@@ -189,7 +188,7 @@ test('an idle bot with checks on gets a read-only check, then waits for the next
   })
 })
 
-test('busy bots, bots with checks off and the bots flag off are never checked', async () => {
+test('busy bots, bots with checks off and runtimes without bots capability are never checked', async () => {
   await withDir(async (dataDir) => {
     assert.deepEqual(await (await proactiveRuntime(dataDir, { busy: true })).botProactiveTick(), [])
     assert.deepEqual(

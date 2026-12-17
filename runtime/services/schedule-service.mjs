@@ -359,7 +359,7 @@ export class ScheduleService {
     }
     if (targetType === 'bot') {
       if (!this.bots?.enabled())
-        throw pisperError('unavailable', 'bot', 'turn on Bots in Settings › Labs')
+        throw pisperError('unavailable', 'bot', 'not supported by this Runtime')
       if (!this.bots.get(botId)) throw pisperError('not_found', 'bot')
       if (!botMessage) throw pisperError('invalid', 'message', 'say what the bot should do')
       if (botMessage.length > MAX_BOT_MESSAGE_CHARS)

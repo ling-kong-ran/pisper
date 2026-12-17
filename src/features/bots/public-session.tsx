@@ -1,6 +1,6 @@
 // @public Bot 会话的页头部件（默认导出，供 React.lazy 加载）：会话页认出这是某个 Bot 的长期会话时，
 // 标题前放它的头像（随状态动），标题后放“设置”入口（打开 /bots/:id）；对话里每条回复的信息行
-// 也换成它的头像（mark）和名字（name）。数据读 Bots 的列表缓存；Bots 实验功能关着或 Bot 已被删除时
+// 也换成它的头像（mark）和名字（name）。数据读 Bots 的列表缓存；Runtime 不支持 Bots 或 Bot 已被删除时
 // 画调用方给的 fallback（页头两处为空），会话照常是普通会话。
 import './bots-messages'
 import { useEffect, type ReactNode } from 'react'
@@ -8,7 +8,8 @@ import { useNavigate } from 'react-router-dom'
 import { Settings2 } from 'lucide-react'
 import { useI18n } from '@/app/use-i18n'
 import { Button } from '@/components/ui/button'
-import { useBetaFeature } from '@/features/labs/public-flags'
+import { useRuntimeCapabilitiesStore } from '@/stores/runtime-capabilities-store'
+import { runtimeFeatureAvailable } from '@/types/runtime-capabilities'
 import { BotAvatar } from './BotAvatar'
 import { botAvatarState } from './bot-presentation'
 import { useBotsPolling, useBotsStore } from './bots-store'
@@ -26,7 +27,9 @@ export default function BotSessionChip({
   fallback?: ReactNode
 }) {
   const { t } = useI18n()
-  const enabled = useBetaFeature('bots')
+  const enabled = useRuntimeCapabilitiesStore((state) =>
+    runtimeFeatureAvailable(state.capabilities, 'bots'),
+  )
   const navigate = useNavigate()
   const bot = useBotsStore((state) => state.bots.find((item) => item.id === botId))
   // 只让页头头像那一份负责轮询（几处共用同一份缓存，不重复开轮询）。

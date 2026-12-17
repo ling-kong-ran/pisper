@@ -1,11 +1,9 @@
 // Bot 路由（B1）：Bot 注册表的增删改查，以及打开 Bot 的长期会话。只做门控、调用服务与序列化；
 // 校验与唯一性在 BotService。Bot 就是一个会话加上设定：在应用里和它说话走普通会话的接口。
-// 两道门：Runtime 能力 bots（经 CAPABILITY_ROUTES）与实验功能开关 bots（用户在设置 › 实验功能里打开）。
+// 门控：Runtime 能力 bots（经 CAPABILITY_ROUTES）。
 // 错误统一返回 { error, code }，code 供客户端区分名字重复、群聊缺白名单等情况；
 // PisperError 另带 params，前端据此按界面语言翻译。
 import { errorPayload } from '../../../shared/errors.mjs'
-
-const BOTS_FEATURE_ID = 'bots'
 
 export function respondError(json, error) {
   const status = Number(error?.statusCode)
@@ -19,16 +17,9 @@ export function respondError(json, error) {
   })
 }
 
-// 包一层：实验开关没开时一律 409，其余异常按 code 映射；没有 code 的交给通用错误处理。
+// 包一层：统一按 code 映射业务异常；没有 code 的交给通用错误处理。
 export function botRoute(handler) {
   return async (context) => {
-    if (!context.runtime.isBetaFeatureEnabled(BOTS_FEATURE_ID)) {
-      context.json(409, {
-        error: 'Bots is a Labs feature; turn it on in Settings › Labs.',
-        code: 'beta_feature_disabled',
-      })
-      return
-    }
     try {
       await handler(context)
     } catch (error) {

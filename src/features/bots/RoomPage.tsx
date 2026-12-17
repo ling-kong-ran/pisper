@@ -31,11 +31,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
-import { useBetaFeature } from '@/features/labs/public-flags'
 import { usePhoneShell } from '@/hooks/usePhoneShell'
 import { cn } from '@/lib/utils'
 import type { ChatAttachment } from '@/types/chat'
 import { useRuntimeCapabilitiesStore } from '@/stores/runtime-capabilities-store'
+import { runtimeFeatureAvailable } from '@/types/runtime-capabilities'
 import { botModelLabel, executionModeLabel } from './bot-labels'
 import { useBotsPolling, useBotsStore } from './bots-store'
 import {
@@ -72,17 +72,30 @@ type RoomPanel = 'brief' | 'members'
 
 // 每个群一份页面状态：换群时整页重挂，上一个群的“回复”引用、没发的草稿、开着的对话框不会带过来。
 export function RoomPage(props: RoomPageProps) {
+  const { t } = useI18n()
   const roomId = String(useParams().roomId || '')
+  const capabilitiesLoaded = useRuntimeCapabilitiesStore((state) => state.loaded)
+  const enabled = useRuntimeCapabilitiesStore((state) =>
+    runtimeFeatureAvailable(state.capabilities, 'bots'),
+  )
+  if (!capabilitiesLoaded) return <PageState kind="loading" title={t('bots:room.loading')} />
+  if (!enabled)
+    return (
+      <PageState
+        kind="empty"
+        title={t('bots:room.unavailable')}
+        description={t('bots:room.unavailableHint')}
+      />
+    )
   return <RoomView key={roomId} roomId={roomId} {...props} />
 }
 
 function RoomView({ roomId, notify, phoneLeading }: RoomPageProps & { roomId: string }) {
   const { t } = useI18n()
   const navigate = useNavigate()
-  const enabled = useBetaFeature('bots')
   // 和应用壳同一个判断：手机外壳不画通用顶栏（见 App 的 phoneTopBar），这里自带顶栏。
   const phone = usePhoneShell()
-  useBotsPolling(enabled)
+  useBotsPolling(true)
   const bots = useBotsStore((state) => state.bots)
   const upsertRoom = useRoomsStore((state) => state.upsert)
   const removeRoom = useRoomsStore((state) => state.remove)
@@ -315,14 +328,6 @@ function RoomView({ roomId, notify, phoneLeading }: RoomPageProps & { roomId: st
     }
   }
 
-  if (!enabled)
-    return (
-      <PageState
-        kind="empty"
-        title={t('bots:room.labsOff')}
-        description={t('bots:room.labsOffHint')}
-      />
-    )
   if (live.loading) return <PageState kind="loading" title={t('bots:room.loading')} />
   if (!detail)
     return (

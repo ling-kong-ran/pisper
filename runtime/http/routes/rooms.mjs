@@ -1,6 +1,6 @@
 // Bot 群聊路由：群的增删改查、消息（分页、轮询增量、发、撤回）、工作卡上的批准与停止、简报。
 // 只做门控、调用运行时与序列化；规则在 runtime/runtime/room-methods.mjs 与 runtime/services/rooms/。
-// 跟着 Bots：Runtime 能力 bots（经 CAPABILITY_ROUTES）与实验开关 bots，关着时一律 409。
+// 跟着 Bots：由 Runtime 能力 bots（经 CAPABILITY_ROUTES）门控。
 import { botRoute } from './bots.mjs'
 
 const id = (params) => String(params.roomId || '')

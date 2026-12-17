@@ -51,7 +51,7 @@ export function useRoomLive(roomId: string) {
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  // 群不在了（在别处被删、Bots 实验功能关了）：页面据此退回 Bots 页，不再“正在重连”。
+  // 群不在了（在别处被删）：页面据此退回 Bots 页，不再“正在重连”。
   const [gone, setGone] = useState(false)
   const lastSeq = useRef(0)
   const generation = useRef(0)

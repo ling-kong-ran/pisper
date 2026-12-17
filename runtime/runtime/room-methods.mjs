@@ -90,19 +90,16 @@ function oneLine(value, max) {
 }
 
 export const roomMethods = {
-  // 群聊跟着 Bots：Runtime 能力与实验开关都开着才有。
+  // 群聊跟着 Bots：Runtime 支持 bots 能力时开启。
   roomsEnabled() {
-    return Boolean(
-      this.rooms &&
-      this.bots &&
-      this.capabilities?.features?.bots &&
-      this.isBetaFeatureEnabled?.('bots'),
-    )
+    return Boolean(this.rooms && this.bots && this.capabilities?.features?.bots)
   },
 
   requireRoom(id) {
     if (!this.roomsEnabled())
-      throw pisperError('unavailable', 'bot', 'turn on Bots in Settings › Labs', { status: 409 })
+      throw pisperError('unavailable', 'bot', 'Bots is not supported by this Runtime', {
+        status: 409,
+      })
     return this.rooms.require(String(id || ''))
   },
 
@@ -296,7 +293,9 @@ export const roomMethods = {
 
   requireRoomsOn() {
     if (!this.roomsEnabled())
-      throw pisperError('unavailable', 'bot', 'turn on Bots in Settings › Labs', { status: 409 })
+      throw pisperError('unavailable', 'bot', 'Bots is not supported by this Runtime', {
+        status: 409,
+      })
   },
 
   async updateRoom(id, input) {

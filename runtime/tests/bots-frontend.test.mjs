@@ -156,23 +156,28 @@ test('sidebar line and avatar state follow the session', () => {
   assert.equal(botAvatarState({ activity: null }), 'idle')
 })
 
-test('Bots is a Labs feature with its own routes and lazily loaded sidebar group', async () => {
-  const bots = BETA_FEATURES.find((feature) => feature.id === 'bots')
-  assert.deepEqual(bots?.requires, ['bots'])
+test('Bots has graduated out of Labs with its own routes and lazily loaded sidebar group', async () => {
+  assert.equal(
+    BETA_FEATURES.some((feature) => feature.id === 'bots'),
+    false,
+  )
   assert.equal(pageFromPath('/bots'), 'bots')
   assert.equal(pageFromPath('/bots/bot_1'), 'bots')
 
   const app = await readFile(join(root, 'src/App.tsx'), 'utf8')
   assert.match(app, /import\('@\/features\/bots\/public-sidebar'\)/)
   assert.doesNotMatch(app, /from '@\/features\/bots/)
-  const labs = await readFile(join(root, 'src/features/labs/LabsSettings.tsx'), 'utf8')
-  assert.match(labs, /t\('labs:feature\.bots\.title'\)/)
-  // 侧栏与 Bot 页只取开关 Hook，不连带加载实验功能设置页。
-  for (const file of ['BotsPage.tsx', 'BotsSidebarSection.tsx'])
-    assert.match(
-      await readFile(join(root, 'src/features/bots', file), 'utf8'),
-      /from '@\/features\/labs\/public-flags'/,
-    )
+  // 侧栏与 Bot 页直接按 Runtime 能力判断，不再依赖实验功能开关。
+  for (const file of [
+    'BotsPage.tsx',
+    'BotsSidebarSection.tsx',
+    'BotGreeting.tsx',
+    'RoomPage.tsx',
+  ]) {
+    const source = await readFile(join(root, 'src/features/bots', file), 'utf8')
+    assert.match(source, /runtimeFeatureAvailable\(state\.capabilities, 'bots'\)/)
+    assert.doesNotMatch(source, /from '@\/features\/labs\/public-flags'/)
+  }
 })
 
 test('tool scope presets map to the list the Runtime enforces', () => {
@@ -186,7 +191,7 @@ test('tool scope presets map to the list the Runtime enforces', () => {
   assert.deepEqual(parseBot({ id: 'b', name: 'n', tools: ['read', 7] }).tools, ['read'])
 })
 
-test('a bot thread session carries its bot onto board cards only while Bots is on', () => {
+test('a bot thread session carries its bot onto board cards only when Bots capability is on', () => {
   const bots = [
     {
       id: 'bot_1',
@@ -195,10 +200,9 @@ test('a bot thread session carries its bot onto board cards only while Bots is o
       threadSessionId: 'thread-1',
     },
   ]
-  let enabled = true
   const runtime = {
     bots: { list: () => bots },
-    isBetaFeatureEnabled: (id) => id === 'bots' && enabled,
+    capabilities: { features: { bots: true } },
   }
   assert.deepEqual(agentSessionMethods.botCardFor.call(runtime, 'thread-1'), {
     id: 'bot_1',
@@ -206,15 +210,14 @@ test('a bot thread session carries its bot onto board cards only while Bots is o
     avatar: { character: 'owl', color: 'purple' },
   })
   assert.equal(agentSessionMethods.botCardFor.call(runtime, 'other'), null)
-  enabled = false
+  runtime.capabilities.features.bots = false
   assert.equal(agentSessionMethods.botCardFor.call(runtime, 'thread-1'), null)
 })
 
-test('bot sessions carry their bot and folder, and vanish while Bots is off', async () => {
+test('bot sessions carry their bot and folder, and vanish when Bots capability is off', async () => {
   // Bot 在执行节点上时会话 cwd 只是大脑这边的占位目录：列表带上 Bot 的目录（归组与看板筛选按它）
-  // 与 botId（侧栏和会话页头用它标识 Bot）。实验开关关掉时 Bot 的会话不出现。
+  // 与 botId（侧栏和会话页头用它标识 Bot）。Runtime 不支持 Bots 时 Bot 的会话不出现。
   const placeholder = '/data/executor-sessions/env_testmachine1'
-  let enabled = true
   const runtime = {
     sessionLifecycle: {
       listSessions: async () => [
@@ -225,7 +228,7 @@ test('bot sessions carry their bot and folder, and vanish while Bots is off', as
     bots: {
       list: () => [{ id: 'bot_1', threadSessionId: 'thread-1', workspace: { cwd: '/repo' } }],
     },
-    isBetaFeatureEnabled: (id) => id === 'bots' && enabled,
+    capabilities: { features: { bots: true } },
   }
   runtime.botSessionProjects = agentSessionMethods.botSessionProjects
   const sessions = await agentSessionMethods.listSessions.call(runtime)
@@ -242,7 +245,7 @@ test('bot sessions carry their bot and folder, and vanish while Bots is off', as
     buildBoardView(items, { cwds: ['/repo'], lanes: [], limit: 10, cursor: '' }).total,
     2,
   )
-  enabled = false
+  runtime.capabilities.features.bots = false
   assert.deepEqual(await agentSessionMethods.listSessions.call(runtime), [
     { id: 'plain', cwd: '/repo' },
   ])

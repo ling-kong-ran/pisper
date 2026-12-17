@@ -31,12 +31,7 @@ export const MAX_STORED_BETA_FLAGS = 64
 
 /** @type {readonly BetaFeature[]} */
 export const BETA_FEATURES = Object.freeze([
-  {
-    id: 'bots',
-    stage: 'experimental',
-    requires: ['bots'],
-    feedbackUrl: 'https://github.com/ling-kong-ran/pisper/issues',
-  },
+  // 已毕业的功能（id 不得复用）：bots
 ])
 
 /** @param {unknown} value @returns {Record<string, unknown>} */

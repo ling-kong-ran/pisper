@@ -75,8 +75,8 @@ export const agentSessionMethods = {
     )
     const threads = this.botSessionProjects()
     if (!threads.size) return sessions
-    // Bots 是实验功能：开关关掉时 Bot 的会话整个不出现（会话文件留着，重新打开就回来）。
-    if (!this.isBetaFeatureEnabled?.('bots'))
+    // 当前 Runtime 不支持 Bots 时隐藏 Bot 会话（会话文件留着，不混入普通列表）。
+    if (this.capabilities?.features?.bots === false)
       return sessions.filter((session) => !threads.has(session.id))
     // 打开时带上 botId（界面据此把它当成 Bot 的对话：侧栏“最近”不重复列出，会话页头换成 Bot）
     // 与 Bot 的目录（Bot 在执行节点上时会话 cwd 只是大脑这边的占位目录，按 Bot 的目录归组）。只做加法。
@@ -143,9 +143,9 @@ export const agentSessionMethods = {
     return bot ? { ...card, bot } : card
   },
 
-  // 这个会话是不是某个 Bot 的长期会话。只在 Bots 实验功能打开时投影。
+  // 这个会话是不是某个 Bot 的长期会话。当前 Runtime 支持 Bots 时投影。
   botCardFor(sessionId) {
-    if (!sessionId || !this.bots || !this.isBetaFeatureEnabled?.('bots')) return null
+    if (!sessionId || !this.bots || this.capabilities?.features?.bots === false) return null
     // 看板上每张卡都要问一次：按会话直接找，不为此把全部 Bot（连同上万字的指令）拷贝一遍。
     const seat = this.rooms?.seatOfSession(sessionId)
     const bot = seat

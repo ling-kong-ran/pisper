@@ -509,7 +509,7 @@ test('schedules talk to a bot in its session without ever running a full-access 
   enabled = false
   await assert.rejects(
     service.create({ name: 'y', targetType: 'bot', botId: 'b1', botMessage: '查' }),
-    /Settings › Labs/,
+    /not supported by this Runtime/,
   )
   enabled = true
   assert.equal(await service.deleteForBot('b1'), 1)

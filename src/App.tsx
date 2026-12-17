@@ -174,7 +174,7 @@ const loadSidebarSessions = () =>
   Promise.all([import('@/features/board/sidebar'), ensureBoardMessages()]).then(
     ([module]) => module,
   )
-// Bots 分组只在实验功能打开时出现；分组自己判断，懒加载不进首屏，与会话列表共用一个 Suspense。
+// Bots 分组只在 Runtime 支持 Bots 时出现；分组自己判断，懒加载不进首屏，与会话列表共用一个 Suspense。
 const BotsSidebarSection = lazy(() => import('@/features/bots/public-sidebar'))
 const SidebarSessions = lazy(() =>
   loadSidebarSessions().then((module) => ({ default: module.SidebarSessions })),

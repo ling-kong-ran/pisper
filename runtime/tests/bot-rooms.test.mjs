@@ -387,7 +387,7 @@ test('a broken room state is set aside and only that room starts empty', async (
   assert.ok(files.some((name) => name.startsWith('state.json.corrupt-')))
 })
 
-test('a seat session belongs to its bot; with Labs off it is just a session', async () => {
+test('a seat session belongs to its bot; without bots capability it is just a session', async () => {
   const runtime = await fakeRuntime()
   const room = await runtime.createRoom({ name: '前端小组', members: [KE, PRO] })
   await runtime.rooms.setSeat(room.id, PRO, { sessionId: 'seat-x' })
@@ -395,7 +395,7 @@ test('a seat session belongs to its bot; with Labs off it is just a session', as
   assert.equal(runtime.botForSession('thread-小克')?.id, KE)
   assert.deepEqual(runtime.botSessionIds(runtime.bots.get(PRO)), ['thread-小克pro', 'seat-x'])
   assert.match(runtime.roomSeatPromptFor('seat-x', runtime.bots.get(PRO)), /group room "前端小组"/)
-  runtime.labsOn = false
+  runtime.capabilities.features.bots = false
   assert.equal(runtime.botForSession('seat-x'), null)
   assert.equal(runtime.roomSeatOf('seat-x'), null)
 })
@@ -619,13 +619,12 @@ test('a recall tells the bots that read it, and the next wake says it was withdr
   assert.doesNotMatch(context, /abc/)
 })
 
-test('room routes sit behind the Bots Labs switch', async () => {
-  let enabled = false
-  const handler = createApiHandler({
-    capabilities: { features: { bots: true } },
-    isBetaFeatureEnabled: () => enabled,
+test('room routes sit behind the Bots capability gate', async () => {
+  const runtime = {
+    capabilities: { features: { bots: false } },
     listRooms: () => [{ id: 'room_abcdef', name: 'A' }],
-  })
+  }
+  const handler = createApiHandler(runtime)
   const respond = async (method, path) => {
     const output = {
       status: 0,
@@ -653,9 +652,8 @@ test('room routes sit behind the Bots Labs switch', async () => {
     return { status: output.status, body: JSON.parse(output.body) }
   }
   const closed = await respond('GET', '/api/rooms')
-  assert.equal(closed.status, 409)
-  assert.equal(closed.body.code, 'beta_feature_disabled')
-  enabled = true
+  assert.deepEqual([closed.status, closed.body.capability], [409, 'bots'])
+  runtime.capabilities.features.bots = true
   assert.deepEqual(await respond('GET', '/api/rooms'), {
     status: 200,
     body: { rooms: [{ id: 'room_abcdef', name: 'A' }] },
@@ -1282,9 +1280,9 @@ test('room changes reach the board stream as small hints, never message bodies',
   assert.deepEqual(runtime.roomFrames, [{ roomId: room.id, scope: ['list', 'deleted'] }])
   assert.equal(runtime.roomLiveState(room.id), null)
 
-  // Labs 关着：不发帧。
+  // 不支持 Bots 能力：不发帧。
   const other = await runtime.createRoom({ name: '后端小组', members: [KE] })
-  runtime.labsOn = false
+  runtime.capabilities.features.bots = false
   runtime.roomFrames.length = 0
   await runtime.rooms.append(other.id, { author: { kind: 'user' }, text: 'x', mentions: [] })
   assert.deepEqual(runtime.roomFrames, [])

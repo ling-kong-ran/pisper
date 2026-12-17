@@ -310,12 +310,10 @@ async function call(handler, method, path, body) {
   return { status: output.status, body: output.body ? JSON.parse(output.body) : null }
 }
 
-test('the bots API is gated by the capability and the Labs switch and returns error codes', async (t) => {
+test('the bots API is gated by the capability and returns error codes', async (t) => {
   const { service } = await serviceFixture(t)
-  let enabled = false
   const runtime = {
     capabilities: { features: { bots: true } },
-    isBetaFeatureEnabled: (id) => id === 'bots' && enabled,
     listBots: () => service.list(),
     getBot: (id) => service.get(id),
     createBot: (input) => service.create(input),
@@ -323,11 +321,6 @@ test('the bots API is gated by the capability and the Labs switch and returns er
     deleteBot: (id) => service.remove(id),
   }
   const handler = createApiHandler(runtime)
-  const off = await call(handler, 'GET', '/api/bots')
-  assert.equal(off.status, 409)
-  assert.equal(off.body.code, 'beta_feature_disabled')
-
-  enabled = true
   const created = await call(handler, 'POST', '/api/bots', base)
   assert.equal(created.status, 201)
   const id = created.body.bot.id
@@ -350,17 +343,16 @@ test('the bots API is gated by the capability and the Labs switch and returns er
   assert.deepEqual([unsupported.status, unsupported.body.capability], [409, 'bots'])
 })
 
-test('run history, per-destination retry and single-item restore pass through the Bots gate', async () => {
-  let enabled = false
+test('run history, per-destination retry and single-item restore pass through the Bots capability gate', async () => {
   const calls = []
-  const handler = createApiHandler({
-    capabilities: { features: { bots: true } },
-    isBetaFeatureEnabled: () => enabled,
+  const runtime = {
+    capabilities: { features: { bots: false } },
     botRunHistory: (id) => ({ runs: [{ id }] }),
     botVersions: (id) => [{ id }],
     restoreBotVersion: (id, version) => ({ id, version }),
     retryBotDelivery: (...args) => calls.push(args),
-  })
+  }
+  const handler = createApiHandler(runtime)
   const root = '/api/bots/bot_example'
   for (const [method, path] of [
     ['GET', 'runs'],
@@ -368,10 +360,11 @@ test('run history, per-destination retry and single-item restore pass through th
     ['POST', 'versions/v1/restore'],
     ['POST', 'runs/r1/deliveries/d1/retry'],
   ]) {
-    assert.equal((await call(handler, method, root + '/' + path)).status, 409)
+    const blocked = await call(handler, method, root + '/' + path)
+    assert.deepEqual([blocked.status, blocked.body.capability], [409, 'bots'])
   }
   assert.deepEqual(calls, [])
-  enabled = true
+  runtime.capabilities.features.bots = true
   assert.deepEqual((await call(handler, 'GET', root + '/runs')).body.runs, [{ id: 'bot_example' }])
   assert.deepEqual((await call(handler, 'GET', root + '/versions')).body.versions, [
     { id: 'bot_example' },

@@ -26,7 +26,8 @@ import {
   ItemTitle,
 } from '@/components/ui/item'
 import { announceSessionsUpdated } from '@/features/chat/public-events'
-import { useBetaFeature } from '@/features/labs/public-flags'
+import { useRuntimeCapabilitiesStore } from '@/stores/runtime-capabilities-store'
+import { runtimeFeatureAvailable } from '@/types/runtime-capabilities'
 import { pickSystemDirectory } from '@/lib/pick-system-directory'
 import { cn } from '@/lib/utils'
 import { BotAvatar } from './BotAvatar'
@@ -43,7 +44,9 @@ export function BotGreeting({
   collapsed?: boolean
   fallback?: ReactNode
 }) {
-  const enabled = useBetaFeature('bots')
+  const enabled = useRuntimeCapabilitiesStore((state) =>
+    runtimeFeatureAvailable(state.capabilities, 'bots'),
+  )
   const bot = useBotsStore((state) => state.bots.find((item) => item.id === botId))
   const loaded = useBotsStore((state) => state.loaded)
   const load = useBotsStore((state) => state.load)

@@ -1,6 +1,6 @@
 // 侧栏里的 Bots 分组：每个 Bot 一行，像联系人——头像随状态动、名字，需要你时加琥珀点。
 // 点一下打开它的长期会话（Bot 就是这个会话加上设定），正在看它的会话或设置页时这一行亮起。
-// 只在实验功能 Bots 打开时出现。点“+”新建 Bot 或群聊。Bot 多时只显示最要紧的 3 个（需要你 → 在说话 → 其余），
+// 只在 Runtime 支持 Bots 时出现。点“+”新建 Bot 或群聊。Bot 多时只显示最要紧的 3 个（需要你 → 在说话 → 其余），
 // 其余点“显示全部”就地展开（sidebarBots）。Bot 下面列群聊：叠头像 + 群名 + 在做的件数，有事等你时加琥珀点。
 import './bots-messages'
 import { useCallback, useState } from 'react'
@@ -14,7 +14,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/app/use-i18n'
-import { useBetaFeature } from '@/features/labs/public-flags'
+import { useRuntimeCapabilitiesStore } from '@/stores/runtime-capabilities-store'
+import { runtimeFeatureAvailable } from '@/types/runtime-capabilities'
 import { cn } from '@/lib/utils'
 import { BotAvatar } from './BotAvatar'
 import { botActivityLine, botAvatarState, SIDEBAR_BOT_LIMIT, sidebarBots } from './bot-presentation'
@@ -27,7 +28,9 @@ import { useOpenBot } from './use-open-bot'
 
 export function BotsSidebarSection() {
   const { t } = useI18n()
-  const enabled = useBetaFeature('bots')
+  const enabled = useRuntimeCapabilitiesStore((state) =>
+    runtimeFeatureAvailable(state.capabilities, 'bots'),
+  )
   const bots = useBotsStore((state) => state.bots)
   const navigate = useNavigate()
   const location = useLocation()
