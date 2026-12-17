@@ -1,6 +1,6 @@
 // saved_output：搜索或按行读取存档的大块工具输出（见 services/tool-output-store.mjs）。
-// 只读这个会话自己的存档，不经审批。主会话里不常驻声明：存档提示里点名它，discover_tools 搜得到、
-// call_tool 调得到；子代理没有这两个工具，直接拿到它。读哪份存档看实际调用它的会话。
+// 只读这个会话自己的存档，不经审批。主会话与子代理都直接声明它，避免截断后模型因看不到 schema 而重跑命令；
+// 读哪份存档看实际调用它的会话。
 import { Type } from 'typebox'
 import { defineTool } from '../../runtime/pi-coding-agent.mjs'
 import { SAVED_OUTPUT } from '../../prompts/tools/saved-output.mjs'

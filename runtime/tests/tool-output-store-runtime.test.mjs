@@ -29,8 +29,8 @@ function toolCallFor(raw) {
     return { name: 'spawn_agent', arguments: { taskName: 'dig', message: 'CHILD-BIG' } }
   if (text.startsWith('FIND'))
     return {
-      name: 'call_tool',
-      arguments: { name: 'saved_output', arguments: { source: 'o1', queries: ['row 4321'] } },
+      name: 'saved_output',
+      arguments: { source: 'o1', queries: ['row 4321'] },
     }
   return null
 }
@@ -58,8 +58,8 @@ test('a large tool output stays out of the next request and can be searched back
     const last = body.messages.at(-1)
     reply.writeHead(200, { 'content-type': 'text/event-stream' })
     const send = (value) => reply.write(`data: ${JSON.stringify(value)}\n\n`)
-    // 子代理：直接声明了 saved_output（主会话里它要经 call_tool）。
-    const child = (body.tools || []).some((tool) => tool.function?.name === 'saved_output')
+    // 主会话与子代理都直接声明了 saved_output；用子代理提示词区分双方。
+    const child = JSON.stringify(body.messages[0]).includes('You are a Pisper subagent')
     let call = last.role === 'user' ? toolCallFor(textOf(last.content)) : null
     if (child) {
       const lastText = textOf(last.content)
@@ -143,7 +143,10 @@ test('a large tool output stays out of the next request and can be searched back
 
   await prompt('BIG')
   const preview = (await toolResults()).at(-1).text
-  assert.match(preview, /Full output saved as o1: search it with saved_output/)
+  assert.match(
+    preview,
+    /Full output saved as o1 \(\d+ lines\)\. Do not re-run the command — call saved_output/,
+  )
   assert.doesNotMatch(preview, /row 4321/)
   // 5000 行约 45KB；带着工具结果的那次请求只多出预览。
   assert.ok(requestBytes.at(-1) - requestBytes.at(-2) < 20 * 1024)
@@ -170,7 +173,10 @@ test('a large tool output stays out of the next request and can be searched back
   await prompt('SPAWN')
   for (let attempt = 0; attempt < 400 && !childSeen.found; attempt += 1)
     await new Promise((resolve) => setTimeout(resolve, 50))
-  assert.match(childSeen.preview, /Full output saved as o2: search it with saved_output/)
+  assert.match(
+    childSeen.preview,
+    /Full output saved as o2 \(\d+ lines\)\. Do not re-run the command — call saved_output/,
+  )
   assert.doesNotMatch(childSeen.preview, /row 4321/)
   assert.match(childSeen.found, /--- o2 lines \d+-\d+ \(bash: seq 1 5000/)
   assert.match(childSeen.found, /\nrow 4321\n/)

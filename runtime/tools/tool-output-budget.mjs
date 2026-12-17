@@ -201,9 +201,19 @@ export async function compactShellOutput(
   const omittedFrom = head.length + 1
   const omittedTo = tailStart - 1
   const omitted = Math.max(0, omittedTo - omittedFrom + 1)
-  const location = savedId
-    ? SAVED_OUTPUT.savedAs(savedId, omitted ? omittedFrom : 1)
-    : `Full output: ${fullOutputPath}. Use read with offset to see any part.`
+  if (savedId) {
+    const marker = omitted
+      ? `[${omitted} lines omitted (lines ${omittedFrom}-${omittedTo} of ${totalLines}).]`
+      : `[Long lines trimmed to ${formatSize(budget.maxBytes)}.]`
+    const footer = `[${SAVED_OUTPUT.footer({
+      id: savedId,
+      offset: omitted ? omittedFrom : 1,
+      lines: totalLines,
+    })}]`
+    const parts = [head.length ? head.join('\n') : '', marker, tail.join('\n')].filter(Boolean)
+    return `${withStatus(parts.join('\n\n'))}\n\n${footer}`
+  }
+  const location = `Full output: ${fullOutputPath}. Use read with offset to see any part.`
   const marker = omitted
     ? `[${omitted} lines omitted (lines ${omittedFrom}-${omittedTo} of ${totalLines}). ${location}]`
     : `[Long lines trimmed to ${formatSize(budget.maxBytes)}. ${location}]`
@@ -301,14 +311,24 @@ export function previewSavedOutput(text, id, budget = SAVED_OUTPUT_BUDGET) {
     budget.headLines,
     budget.headBytes,
   )
-  const marker = SAVED_OUTPUT.omitted({
-    id,
-    size: formatSize(byteLength(text)),
+  const from = head.length + 1
+  const to = tailStart - 1
+  const size = formatSize(byteLength(text))
+  const marker = SAVED_OUTPUT.omittedSpan({
+    size,
     total: lines.length,
-    from: head.length + 1,
-    to: tailStart - 1,
+    from,
+    to,
   })
-  return [head.join('\n'), `[${marker}]`, tail.join('\n')].filter(Boolean).join('\n\n')
+  const footer = SAVED_OUTPUT.footer({
+    id,
+    offset: to >= from ? from : 1,
+    lines: lines.length,
+    size,
+  })
+  return [head.join('\n'), `[${marker}]`, tail.join('\n'), `[${footer}]`]
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 // 存档清单里认出这份输出用的名字和说明。

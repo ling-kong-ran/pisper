@@ -31,7 +31,7 @@ export const SUPERSEDED_READ = (path) =>
 export const FOLDED_TOOL_RESULT = Object.freeze({
   /** @param {{ tool: string, size: string, lines: number, savedId: string }} info */
   saved: ({ tool, size, lines, savedId }) =>
-    `[Earlier ${tool} output folded (${size}, ${lines} lines). Full output saved as ${savedId}: search it with saved_output {"source":"${savedId}","queries":["..."]} or read lines with {"source":"${savedId}","offset":1} (through call_tool if saved_output is not listed).]`,
+    `[Earlier ${tool} output folded (${size}, ${lines} lines). Full output saved as ${savedId}: call saved_output {"source":"${savedId}","queries":["..."]} or {"source":"${savedId}","offset":1}.]`,
   /** @param {{ path: string, size: string, lines: number }} info */
   read: ({ path, size, lines }) =>
     `[Earlier read of ${path} folded (${size}, ${lines} lines). Call read on ${path} again if needed.]`,

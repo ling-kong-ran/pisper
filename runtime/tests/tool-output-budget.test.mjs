@@ -112,7 +112,7 @@ test('grep, find and ls output is capped by bytes, archives when store is given,
   })
   assert.equal(savedBody, lines.join('\n'))
   assert.ok(Buffer.byteLength(archived) < 4 * 1024)
-  assert.match(archived, /Full output saved as o7: search it with saved_output/)
+  assert.match(archived, /Full output saved as o7: Do not re-run — call saved_output/)
 })
 
 test('the tool_result hook caps explicit read limits and skips nested calls, images and remote sessions', async () => {

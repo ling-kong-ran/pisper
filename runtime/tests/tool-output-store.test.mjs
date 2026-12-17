@@ -182,9 +182,10 @@ test('large results of other tools are saved whole and only a preview stays in c
   })
   const text = result.content[0].text
   assert.ok(Buffer.byteLength(text) < 5 * 1024, `preview is ${Buffer.byteLength(text)} bytes`)
+  assert.match(text, /\[[^\]]*lines omitted \(lines \d+-\d+, \d+KB in all\)\.\]/)
   assert.match(
     text,
-    /lines omitted \(lines \d+-\d+, \d+KB in all\)\. The full output is saved as o1: search it with saved_output \{"source":"o1","queries":\["\.\.\."\]\}/,
+    /\[Full output saved as o1 \(\d+ lines, \d+KB\)\. Do not re-run the command — call saved_output \{"source":"o1","queries":\["\.\.\."\]\} to search or \{"source":"o1","offset":\d+\} to read lines\.\]$/,
   )
   assert.deepEqual(result.details, { kept: true })
   const [entry] = await store.list('s')
@@ -224,13 +225,14 @@ test('long bash output goes to the session store instead of a temp file', async 
     input: { command: 'seq 1 1000' },
     content: [{ type: 'text', text: `${full}\n\nCommand exited with code 1` }],
   })
-  const [head, marker, , status] = result.content[0].text.split('\n\n')
+  const [head, marker, , status, footer] = result.content[0].text.split('\n\n')
   assert.equal(head.split('\n').length, 30)
-  assert.equal(
-    marker,
-    '[890 lines omitted (lines 31-920 of 1000). Full output saved as o1: search it with saved_output {"source":"o1","queries":["..."]} or read lines with {"source":"o1","offset":31} (through call_tool if saved_output is not listed).]',
-  )
+  assert.equal(marker, '[890 lines omitted (lines 31-920 of 1000).]')
   assert.equal(status, 'Command exited with code 1')
+  assert.equal(
+    footer,
+    '[Full output saved as o1 (1000 lines). Do not re-run the command — call saved_output {"source":"o1","queries":["..."]} to search or {"source":"o1","offset":31} to read lines.]',
+  )
   assert.equal(await store.text('s', 'o1'), full)
   assert.equal((await store.list('s'))[0].label, 'seq 1 1000')
 
@@ -244,7 +246,10 @@ test('long bash output goes to the session store instead of a temp file', async 
     input: { pattern: 'kkk', path: 'src' },
     content: [{ type: 'text', text: grepLines.join('\n') }],
   })
-  assert.match(grepResult.content[0].text, /Full output saved as o2: search it with saved_output/)
+  assert.match(
+    grepResult.content[0].text,
+    /Full output saved as o2: Do not re-run — call saved_output/,
+  )
   assert.equal((await store.list('s'))[1].tool, 'grep')
   assert.equal((await store.list('s'))[1].label, 'kkk src')
 })
@@ -288,7 +293,7 @@ test('the compaction summary ends with the saved outputs, rebuilt rather than co
   assert.equal(preparationSeen.previousSummary, 'Earlier work.')
   assert.equal(
     compaction.summary,
-    'Goal: fix the tests.\n\nLarge tool outputs from earlier in this chat are saved and can still be searched or read with saved_output (through call_tool if it is not listed). Newest first:\no2 bash: npm test (900 lines)\no1 call_tool (40 lines)',
+    'Goal: fix the tests.\n\nLarge tool outputs from earlier in this chat are saved and can still be searched or read with saved_output. Newest first:\no2 bash: npm test (900 lines)\no1 call_tool (40 lines)',
   )
 })
 

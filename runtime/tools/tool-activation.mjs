@@ -21,7 +21,9 @@ const HOT_TOOL_SET = new Set([
   'interrupt_agent',
   // ask_user 常驻可见：代理需要在分歧时直接问，而不是先 discover_tools。
   'ask_user',
-  // codemode 只在插件页开启后才进入可用工具；开了就直接声明，脚本才能编排其他工具。
+  // saved_output 常驻可见：输出被截断存档后模型可直接调用检索或按行续读，避免绕 call_tool 或重跑命令。
+  'saved_output',
+  // codemode 在桌面端默认开启；开了就直接声明，脚本才能编排其他工具。
   'codemode',
   // Bot 对话的经理工具常驻可见（只在 Bot 的对话里可用）。
   ...BOT_CONVERSATION_TOOL_NAMES,
