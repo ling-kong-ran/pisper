@@ -181,7 +181,7 @@ test('large results of other tools are saved whole and only a preview stays in c
     content: [{ type: 'text', text: json }],
   })
   const text = result.content[0].text
-  assert.ok(Buffer.byteLength(text) < 5 * 1024, `preview is ${Buffer.byteLength(text)} bytes`)
+  assert.ok(Buffer.byteLength(text) < 2 * 1024, `preview is ${Buffer.byteLength(text)} bytes`)
   assert.match(text, /\[[^\]]*lines omitted \(lines \d+-\d+, \d+KB in all\)\.\]/)
   assert.match(
     text,
@@ -226,12 +226,12 @@ test('long bash output goes to the session store instead of a temp file', async 
     content: [{ type: 'text', text: `${full}\n\nCommand exited with code 1` }],
   })
   const [head, marker, , status, footer] = result.content[0].text.split('\n\n')
-  assert.equal(head.split('\n').length, 30)
-  assert.equal(marker, '[890 lines omitted (lines 31-920 of 1000).]')
+  assert.equal(head.split('\n').length, 10)
+  assert.equal(marker, '[960 lines omitted (lines 11-970 of 1000).]')
   assert.equal(status, 'Command exited with code 1')
   assert.equal(
     footer,
-    '[Full output saved as o1 (1000 lines). Do not re-run the command — call saved_output {"source":"o1","queries":["..."]} to search or {"source":"o1","offset":31} to read lines.]',
+    '[Full output saved as o1 (1000 lines). Do not re-run the command — call saved_output {"source":"o1","queries":["..."]} to search or {"source":"o1","offset":11} to read lines.]',
   )
   assert.equal(await store.text('s', 'o1'), full)
   assert.equal((await store.list('s'))[0].label, 'seq 1 1000')

@@ -14,24 +14,24 @@ import { TOOL_OUTPUT_LIMITS } from '../services/tool-output-store.mjs'
 import { SAVED_OUTPUT_TOOL_NAME } from './app/saved-output.mjs'
 
 export const SHELL_OUTPUT_BUDGET = {
-  maxBytes: 6 * 1024,
-  maxLines: 160,
-  headLines: 30,
-  headBytes: 1536,
-  tailLines: 80,
-  tailBytes: 3 * 1024,
+  maxBytes: 4 * 1024,
+  maxLines: 120,
+  headLines: 10,
+  headBytes: 512,
+  tailLines: 30,
+  tailBytes: 1536,
 }
-export const READ_OUTPUT_BUDGET = { maxLines: 300, maxBytes: 10 * 1024 }
+export const READ_OUTPUT_BUDGET = { maxLines: 250, maxBytes: 8 * 1024 }
 // 显式传了 limit 时不再完全放任：允许比默认读取更宽，但防止超大 limit 单次灌爆上下文。
 export const READ_EXPLICIT_LIMIT_BUDGET = { maxLines: 1000, maxBytes: 24 * 1024 }
-export const LISTING_OUTPUT_BUDGET = { maxBytes: 6 * 1024, previewBytes: 3 * 1024 }
-// 其他工具（MCP、子代理等）：超过 maxBytes 就存档，上下文里只留精简开头和结尾。
+export const LISTING_OUTPUT_BUDGET = { maxBytes: 4 * 1024, previewBytes: 1536 }
+// 其他工具（MCP、子代理等）：超过 maxBytes 就存档，上下文里只留极短样本（~1KB）和末尾句柄。
 export const SAVED_OUTPUT_BUDGET = {
-  maxBytes: 4 * 1024,
-  headLines: 30,
-  headBytes: 1536,
-  tailLines: 10,
-  tailBytes: 512,
+  maxBytes: 3 * 1024,
+  headLines: 15,
+  headBytes: 768,
+  tailLines: 5,
+  tailBytes: 256,
 }
 
 const CODING_TOOLS = new Set(['bash', 'read', 'grep', 'find', 'ls'])
