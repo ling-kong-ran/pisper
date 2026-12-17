@@ -1,9 +1,9 @@
 {
-  "version": "0.1.104",
-  "tag": "app-v0.1.104",
-  "url": "https://github.com/ling-kong-ran/pisper/releases/tag/app-v0.1.104",
+  "version": "0.1.105",
+  "tag": "app-v0.1.105",
+  "url": "https://github.com/ling-kong-ran/pisper/releases/tag/app-v0.1.105",
   "apk": "app-universal-release-signed.apk",
   "ipa": "pisper-ios-unsigned.ipa",
-  "notes": "## Pisper App 0.1.104\n\n- 发布日期：2026-12-11（北京时间）\n- 发布标签：`app-v0.1.104`\n- 对比基线：`app-v0.1.103`\n\n## 更新内容\n\n### 问题修复\n\n- fix(build): ignore Windows cross-drive host paths in runtime file trace\n- fix(chat): persist non-blocking bot questions across idle eviction and restart, and recover QuestionCard state\n\n## 升级说明\n\n- Android 安装包（APK，已签名）与 iOS 构建产物见 Release 附件。\n- iOS 产物为未签名构建，需使用 AltStore、Sideloadly 或开发者账号重新签名后安装。\n\n## 完整变更\n\n- [查看完整变更](https://github.com/ling-kong-ran/pisper/compare/app-v0.1.103...app-v0.1.104)\n- [构建源提交](https://github.com/ling-kong-ran/pisper/commit/c9c96f232e2af1b1a127780205f5a5fb9eed04fc)",
-  "releaseDate": "2026-12-11"
+  "notes": "## Pisper App 0.1.105\n\n- 发布日期：2026-12-17（北京时间）\n- 发布标签：`app-v0.1.105`\n- 对比基线：`app-v0.1.104`\n\n## 更新内容\n\n### 新增功能\n\n- feat(bots): graduate Bots out of Labs\n- feat(ui): bundle Noto Sans SC and JetBrains Mono fonts (\\#63)\n- feat(context): view saved tool outputs and delete them after 7 days\n- feat(context): save large tool outputs per session and search them back\n- feat(browser): scroll, key presses, select options and wait for elements\n\n### 优化改进\n\n- perf(context): activate codemode and subagent tools on demand and wire saved\\_output\n- perf(context): keep oversized tool previews compact\n- perf(context): tighten tool budgets, fold compacted results, and enable codemode\n\n### 问题修复\n\n- fix(runtime): guard optional sessions and multiAgents.list in subagent tool sync\n- fix(team): prevent duplicate dispatch while agents wait for concurrency slots\n- fix(context): expose saved\\_output directly and append retrieval footer\n- fix(context): let sub-agents read back their saved tool outputs\n- fix(web): bundle KaTeX 0.19 instead of 0.16.47\n\n### 其他变更\n\n- chore(deps): update pi coding agent\n- docs(agents): split domain guides out of AGENTS.md\n\n## 升级说明\n\n- Android 安装包（APK，已签名）与 iOS 构建产物见 Release 附件。\n- iOS 产物为未签名构建，需使用 AltStore、Sideloadly 或开发者账号重新签名后安装。\n\n## 完整变更\n\n- [查看完整变更](https://github.com/ling-kong-ran/pisper/compare/app-v0.1.104...app-v0.1.105)\n- [构建源提交](https://github.com/ling-kong-ran/pisper/commit/3dba5e0a1926fb231517a9da43f7b12afbd9d0bf)",
+  "releaseDate": "2026-12-17"
 }
