@@ -676,6 +676,10 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       },
       // Bot 的会话不围工作目录（Bots 实验功能关着时 botForSession 为空，照普通会话处理）。
       isUnfenced: (sessionId) => Boolean(this.botForSession?.(sessionId)),
+      // 远程会话的 read 读的是另一台电脑，本机的报告路径在那边不算数。
+      isAgentReport: (sessionId, path) =>
+        !this.sessions.get(sessionId)?.remoteExecutor &&
+        Boolean(this.multiAgents?.isReportFile(sessionId, path)),
       // 远程会话的文件在另一台电脑上：大脑读不到，审批时不做本地改动预览。
       skipFileChangePreview: (sessionId) => Boolean(this.sessions.get(sessionId)?.remoteExecutor),
       onEvent: (sessionId, event, data) => {
@@ -719,6 +723,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
       path: join(dataDir, 'pisper-agents.json'),
       // 子代理的对话记录（只读查看用），跟着父会话删除。
       transcriptDir: join(dataDir, 'pisper-agent-transcripts'),
+      // 子代理的长结果整份存这里，完成通知只带开头和路径；同样跟着子代理记录与父会话删除。
+      reportDir: join(dataDir, 'pisper-agent-reports'),
       agentDir: this.dataDir,
       getModelRuntime: () => this.modelRuntime,
       getSettingsManager: () => this.settingsManager,
@@ -2666,7 +2672,8 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
     // Bot 的巡看结果另带一句“写成安静的建议、不开活”。
     this.injectParentNotice(
       sessionId,
-      this.botCompletionPromptFor?.(agent) || agentCompletionPrompt(agent),
+      this.botCompletionPromptFor?.(agent) ||
+        agentCompletionPrompt(agent, this.agentResultAccess(sessionId)),
     )
   }
 

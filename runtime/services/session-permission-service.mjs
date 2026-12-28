@@ -197,6 +197,8 @@ export function permissionRequirement({
   // 工作目录围栏：普通会话的文件工具不出工作目录。Bot 的会话不围：工作目录只是它开始干活的地方，
   // 整台电脑都是它的（执行节点自己的 --root 仍由节点强制）；改文件、跑命令要不要问照常按模式判定。
   fenced = true,
+  // 要读的是这个会话自己的子代理写的长结果：运行时存的，内容本来就是交给它的，在工作目录之外也不用问。
+  ownAgentReport = false,
 }) {
   if (executionMode === 'full-access') return null
   if (INTERNAL_SAFE_TOOLS.has(toolName)) return null
@@ -223,6 +225,7 @@ export function permissionRequirement({
   }
   if (
     fenced &&
+    !(toolName === 'read' && ownAgentReport) &&
     ['read', 'ls', 'grep', 'find', 'edit', 'write'].includes(toolName) &&
     pathOutsideWorkspace(cwd, filePath)
   ) {
@@ -332,6 +335,8 @@ export class SessionPermissionService {
     isToolBlocked,
     // 不受工作目录围栏限制的会话（Bot 的会话）。
     isUnfenced,
+    // (sessionId, path) → 是不是这个会话自己的子代理写的长结果文件。
+    isAgentReport,
     skipFileChangePreview,
     approvalPath,
     getFileChangePreview = createFileChangePreview,
@@ -347,6 +352,7 @@ export class SessionPermissionService {
     this.isThirdPartyTool = isThirdPartyTool || (() => false)
     this.isToolBlocked = isToolBlocked || (() => false)
     this.isUnfenced = isUnfenced || (() => false)
+    this.isAgentReport = isAgentReport || (() => false)
     this.skipFileChangePreview = skipFileChangePreview || (() => false)
     this.getFileChangePreview = getFileChangePreview
     this.timeoutMs = timeoutMs
@@ -503,6 +509,8 @@ export class SessionPermissionService {
       toolRisk: this.getToolRisk(toolName),
       thirdPartyTool: Boolean(this.isThirdPartyTool(toolName)),
       fenced: !this.isUnfenced(sessionId),
+      ownAgentReport:
+        toolName === 'read' && this.isAgentReport(sessionId, args?.path || args?.file_path),
     })
     if (!requirement) return undefined
     if (requirement.block) return { block: true, reason: requirement.reason }

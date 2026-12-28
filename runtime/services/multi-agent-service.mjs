@@ -3,8 +3,8 @@
 // 生命周期管理，以及子 Agent 会话的定时释放（保留期后销毁）。
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readdir, rm, unlink } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { mkdir, readdir, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   createAgentSession,
   createDefaultResourceLoader,
@@ -33,6 +33,8 @@ export const MAX_AGENT_RECORDS = 256
 export const MAX_AGENT_TASK_CHARS = 12_000
 export const TERMINAL_AGENT_SESSION_RETENTION_MS = 10 * 60 * 1000
 export const AGENT_PROGRESS_HEARTBEAT_MS = 5_000
+// 完成通知里最多带这么多字符；更长的结果整份写进报告文件，通知里给路径。
+export const AGENT_COMPLETION_OUTPUT_CHARS = 2_000
 
 const AGENT_REGISTRY_VERSION = 4
 const AGENT_COMPLETION_MARKER = '[Pisper internal agent completion]'
@@ -75,6 +77,7 @@ const RESTART_INTERRUPTION_REASON = 'Agent was interrupted because Pisper restar
 // 子 Agent 系统提示：强调隔离上下文、只做委派任务、可验证结果、遵守父会话约束。
 export const MULTI_AGENT_SYSTEM_PROMPT = `You are a Pisper subagent working in an isolated context on one delegated task.
 - Complete only the concrete task you were given and return a concise, evidence-based result.
+- The parent sees only the first ${AGENT_COMPLETION_OUTPUT_CHARS} characters of your final reply; a longer reply is saved whole to a file it can open. Put the complete conclusion within that limit and any long detail after it. If the task fixes an output format, follow that format instead. Do not write a report file yourself unless the task asks for one.
 - Inspect the relevant files before drawing conclusions or editing.
 - Do not duplicate unrelated work or wait for additional instructions.
 - You cannot spawn other agents.
@@ -188,6 +191,8 @@ function durableRecord(record) {
     tools: record.tools.map((tool) => ({ ...tool })),
     output: record.output,
     outputTruncated: record.outputTruncated,
+    // 只记是哪一轮写的报告：路径由数据目录推出来，不信任登记表里的路径。
+    ...(record.reportRun ? { reportRun: record.reportRun } : {}),
     usage: { ...record.usage },
     runUsage: { ...record.runUsage },
     runNumber: record.runNumber,
@@ -269,6 +274,8 @@ function restoredRecord(value) {
     output,
     fullOutput: output,
     outputTruncated: Boolean(value?.outputTruncated),
+    reportRun: positiveInteger(value?.reportRun) || 0,
+    outputFile: '',
     usage: { ...emptyUsage(), ...(value?.usage || {}) },
     runUsage: { ...emptyUsage(), ...(value?.runUsage || {}) },
     runNumber: positiveInteger(value?.runNumber) || 0,
@@ -387,6 +394,23 @@ function transcriptSegment(value) {
   )
 }
 
+// 清理 <root>/<父会话>/ 下没有登记的文件，以及因此空掉的目录。
+// 启动后在后台跑，期间可能已经派出新的子代理：isKnown 逐个文件现查，目录只在真的空着时删。
+async function sweepParentDirectories(root, isKnown) {
+  if (!root) return
+  const parents = await readdir(root, { withFileTypes: true }).catch(() => [])
+  for (const parent of parents) {
+    if (!parent.isDirectory()) continue
+    const directory = join(root, parent.name)
+    const files = await readdir(directory).catch(() => [])
+    for (const name of files) {
+      const file = join(directory, name)
+      if (!isKnown(file)) await unlink(file).catch(() => {})
+    }
+    await rmdir(directory).catch(() => {})
+  }
+}
+
 function normalizeTaskName(value) {
   const normalized = String(value || '')
     .trim()
@@ -456,6 +480,7 @@ function publicRecord(record) {
     output: record.output,
     fullOutput: record.fullOutput,
     outputTruncated: record.outputTruncated,
+    ...(record.outputFile ? { outputFile: record.outputFile } : {}),
     usage: { ...record.usage },
     runUsage: { ...record.runUsage },
     runNumber: record.runNumber,
@@ -494,12 +519,31 @@ function summaryRecord(record) {
   }
 }
 
-export function agentCompletionPrompt(agent) {
-  const output = String(agent.output || '').slice(0, 2_000)
+// 按字符截断，不切开代理对（emoji 等），否则会留下半个字符。
+function textPrefix(value, maxChars) {
+  if (value.length <= maxChars) return value
+  const code = value.charCodeAt(maxChars - 1)
+  return value.slice(0, code >= 0xd800 && code <= 0xdbff ? maxChars - 1 : maxChars)
+}
+
+/**
+ * 子代理做完后交给父会话的通知：短结果全文带上，长结果只带开头，其余写明去哪儿看。
+ * canReadFile：父会话的 read 读不读得到本机的报告文件（远程会话的 read 在另一台电脑上）；
+ * canWait：父会话有没有 wait_agent（Bot 的对话没有）。
+ */
+export function agentCompletionPrompt(agent, { canReadFile = true, canWait = true } = {}) {
+  const full = String(agent.output || '')
+  const output = textPrefix(full, AGENT_COMPLETION_OUTPUT_CHARS)
+  const more =
+    output.length === full.length
+      ? ''
+      : agent.outputFile && canReadFile
+        ? `\n\n[Output cut to its first ${output.length} characters. Full output: ${agent.outputFile} - use read on it if you need the details.]`
+        : `\n\n[Output cut to its first ${output.length} characters.${canWait ? ` Call wait_agent with target ${agent.id} if you need the rest.` : ''}]`
   return `${AGENT_COMPLETION_MARKER}
 Background agent "${agent.taskName}" (${agent.id}) has completed with status: ${agent.status}.
 
-${output ? `Output:\n${output}` : 'No output.'}
+${output ? `Output:\n${output}${more}` : 'No output.'}
 ${agent.error ? `\nError: ${agent.error}` : ''}
 Use this result for your next actions. If other background agents are still running, briefly note the progress; if all background agents are done, summarize the combined results for the user.`
 }
@@ -520,6 +564,8 @@ export class MultiAgentService {
     createSessionManager = (cwd, file) =>
       file ? SessionManager.open(file, dirname(file), cwd) : SessionManager.inMemory(cwd),
     transcriptDir = '',
+    // 长结果的报告文件放在这里；没有时只在通知里截断。
+    reportDir = '',
     createResourceLoader = createAgentResourceLoader,
     // 每次建好子代理会话时调用（包括重启后重建），参数是子代理会话 id 和父会话 id。
     onChildSession = null,
@@ -537,6 +583,7 @@ export class MultiAgentService {
     this.createSession = createSession
     this.createSessionManager = createSessionManager
     this.transcriptDir = transcriptDir ? String(transcriptDir) : ''
+    this.reportDir = reportDir ? String(reportDir) : ''
     this.createResourceLoader = createResourceLoader
     this.onChildSession = onChildSession
     this.maxConcurrent = Math.max(1, Number(maxConcurrent) || MAX_CONCURRENT_AGENTS)
@@ -581,7 +628,7 @@ export class MultiAgentService {
     if (!state) return
     if (state.version !== AGENT_REGISTRY_VERSION) {
       await this.save()
-      void this.sweepTranscripts().catch(() => {})
+      this.sweepAgentFiles()
       return
     }
     this.sequence = Math.max(0, Number(state.sequence) || 0)
@@ -593,6 +640,8 @@ export class MultiAgentService {
     for (const value of Array.isArray(state?.records) ? state.records : []) {
       const record = restoredRecord(value)
       if (!record) continue
+      const report = this.reportFile(record, record.reportRun)
+      if (report && existsSync(report)) record.outputFile = report
       if (ACTIVE_AGENT_STATUSES.has(record.status)) {
         const completedAt = new Date(this.now()).toISOString()
         record.status = 'interrupted'
@@ -613,7 +662,7 @@ export class MultiAgentService {
     }
     if (changed) await this.save()
     // 不等它：启动不依赖用户数据，清理失败下次启动再试。
-    void this.sweepTranscripts().catch(() => {})
+    this.sweepAgentFiles()
   }
 
   transcriptFile(record) {
@@ -630,25 +679,82 @@ export class MultiAgentService {
     if (file) void unlink(file).catch(() => {})
   }
 
+  // 某一轮的报告文件：<reportDir>/<父会话>/<子代理>-r<轮次>.md。后续任务另起一份，不盖掉父会话可能正在读的那份。
+  reportFile(record, runNumber) {
+    if (!this.reportDir || !runNumber || !record?.id || !record.parentSessionId) return ''
+    return join(
+      this.reportDir,
+      transcriptSegment(record.parentSessionId),
+      `${transcriptSegment(record.id)}-r${runNumber}.md`,
+    )
+  }
+
+  // 长结果整份写成报告文件；写不出来返回空串，通知退回“截断并注明”，不能因此丢掉结果。
+  async writeReport(record, text) {
+    const file = this.reportFile(record, record.runNumber)
+    if (!file || text.length <= AGENT_COMPLETION_OUTPUT_CHARS) return ''
+    try {
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+      await writeFile(file, text, { mode: 0o600 })
+    } catch {
+      console.warn('Could not save the full output of a background agent.')
+      return ''
+    }
+    // 写的过程中父会话被删了：目录已经清过一次，别再留下一份。
+    if (this.records.get(record.id) !== record) {
+      await unlink(file).catch(() => {})
+      return ''
+    }
+    return file
+  }
+
+  removeReports(record) {
+    if (!this.reportDir) return
+    const prefix = `${transcriptSegment(record.id)}-r`
+    const directory = join(this.reportDir, transcriptSegment(record.parentSessionId))
+    void readdir(directory)
+      .then((names) =>
+        Promise.all(
+          names
+            .filter((name) => name.startsWith(prefix))
+            .map((name) => unlink(join(directory, name)).catch(() => {})),
+        ),
+      )
+      .catch(() => {})
+  }
+
+  // 是不是这个父会话自己的子代理写的报告：是的话父会话读它不用再批准（见 permissionRequirement）。
+  isReportFile(parentSessionId, path) {
+    if (!this.reportDir || !path || !isAbsolute(String(path))) return false
+    const target = resolve(String(path))
+    return [...this.records.values()].some((record) => {
+      if (record.parentSessionId !== parentSessionId) return false
+      const prefix = join(
+        resolve(this.reportDir),
+        transcriptSegment(parentSessionId),
+        `${transcriptSegment(record.id)}-r`,
+      )
+      return target.startsWith(prefix) && /^[1-9]\d*\.md$/.test(target.slice(prefix.length))
+    })
+  }
+
+  sweepAgentFiles() {
+    void this.sweepTranscripts().catch(() => {})
+    void this.sweepReports().catch(() => {})
+  }
+
   // 登记表里已经没有的子代理（裁剪、父会话删除时进程没在跑、登记表换了版本）留下的记录文件与空目录。
   async sweepTranscripts() {
-    if (!this.transcriptDir) return
-    const known = new Set(
-      [...this.records.values()].map((record) => this.transcriptFile(record)).filter(Boolean),
+    await sweepParentDirectories(this.transcriptDir, (file) =>
+      [...this.records.values()].some((record) => this.transcriptFile(record) === file),
     )
-    const parents = await readdir(this.transcriptDir, { withFileTypes: true }).catch(() => [])
-    for (const parent of parents) {
-      if (!parent.isDirectory()) continue
-      const directory = join(this.transcriptDir, parent.name)
-      const files = await readdir(directory).catch(() => [])
-      let kept = 0
-      for (const name of files) {
-        const file = join(directory, name)
-        if (known.has(file)) kept += 1
-        else await unlink(file).catch(() => {})
-      }
-      if (!kept) await rm(directory, { recursive: true, force: true }).catch(() => {})
-    }
+  }
+
+  async sweepReports() {
+    await sweepParentDirectories(this.reportDir, (file) => {
+      const firstRun = file.replace(/-r\d+\.md$/, '-r1.md')
+      return [...this.records.values()].some((record) => this.reportFile(record, 1) === firstRun)
+    })
   }
 
   // 只读查看一个子代理的对话：在内存里就用当前会话的消息（运行中也能看），否则读它的记录文件。
@@ -847,6 +953,7 @@ export class MultiAgentService {
     this.releaseTerminalSession(record)
     this.records.delete(record.id)
     this.removeTranscript(record)
+    this.removeReports(record)
     for (const [mailboxId, entry] of this.mailbox) {
       if (entry.id === record.id) this.mailbox.delete(mailboxId)
     }
@@ -1039,6 +1146,8 @@ export class MultiAgentService {
       output: '',
       fullOutput: '',
       outputTruncated: false,
+      reportRun: 0,
+      outputFile: '',
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 0 },
       runUsage: emptyUsage(),
       runNumber: 0,
@@ -1210,6 +1319,8 @@ export class MultiAgentService {
       record.output = ''
       record.fullOutput = ''
       record.outputTruncated = false
+      record.reportRun = 0
+      record.outputFile = ''
       record.runUsage = emptyUsage()
       record.status = 'running'
       record.currentActivity = {
@@ -1238,9 +1349,15 @@ export class MultiAgentService {
       const last = [...record.session.messages].reverse().find((item) => item?.role === 'assistant')
       if (last?.errorMessage) throw new Error(last.errorMessage)
       const output = contextLimitedText(textFromContent(last?.content), record.model)
+      const outputFile = await this.writeReport(record, output.fullText)
+      // 写文件期间可能被中断或换了一轮。
+      if (!isCurrent()) return
+      if (record.aborted) throw new Error(record.abortReason || 'Agent was interrupted.')
       record.output = output.text || '(Agent returned no text output.)'
-      record.fullOutput = record.output
+      record.fullOutput = output.fullText || record.output
       record.outputTruncated = output.truncated
+      record.outputFile = outputFile
+      record.reportRun = outputFile ? record.runNumber : 0
       record.usage = usageTotal(record.session.messages)
       record.runUsage = usageDifference(record.usage, usageBeforeRun)
       record.status = 'completed'
@@ -1463,11 +1580,12 @@ export class MultiAgentService {
       if (entry.parentSessionId === parentSessionId) this.mailbox.delete(mailboxId)
     }
     await this.save()
-    if (this.transcriptDir)
-      await rm(join(this.transcriptDir, transcriptSegment(parentSessionId)), {
-        recursive: true,
-        force: true,
-      }).catch(() => {})
+    for (const root of [this.transcriptDir, this.reportDir])
+      if (root)
+        await rm(join(root, transcriptSegment(parentSessionId)), {
+          recursive: true,
+          force: true,
+        }).catch(() => {})
   }
 
   async dispose() {

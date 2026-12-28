@@ -35,7 +35,7 @@ import {
   resolveBotAgent,
 } from '../services/bots/bot-conversation.mjs'
 import { botTurnTrigger, requestBotText } from './bot-decisions.mjs'
-import { botConversationApprovalRefusal } from './tool-activation.mjs'
+import { botConversationApprovalRefusal, runToolBlocker } from './tool-activation.mjs'
 import { normalizeQuestions } from '../services/session-question-service.mjs'
 import { QUESTION_CANCELLED } from '../prompts/sessions.mjs'
 import { botSettingsPatch, botSettingsSummary } from '../services/bots/bot-model.mjs'
@@ -2317,10 +2317,24 @@ export class AgentRuntimeFacade {
     return agent
   }
 
+  // 父会话有哪些办法看子代理的完整结果：读得到本机的报告文件、有没有 wait_agent。
+  agentResultAccess(sessionId) {
+    const value = this.sessions.get(sessionId)
+    if (!value) return { canReadFile: true, canWait: false }
+    const isBlocked = runToolBlocker(value)
+    return {
+      canReadFile:
+        !value.remoteExecutor &&
+        !isBlocked('read') &&
+        (value.baseToolNames || ['read']).includes('read'),
+      canWait: !isBlocked('wait_agent'),
+    }
+  }
+
   // 巡看做完交回对话的那句：在普通的完成通知后面加一句“写成安静的建议，不开活”。
   botCompletionPromptFor(agent) {
     return this.botProactiveAgents?.has(agent.id)
-      ? `${agentCompletionPrompt(agent)}\n\n${BOT_PROACTIVE_NOTE}`
+      ? `${agentCompletionPrompt(agent, this.agentResultAccess(agent.parentSessionId))}\n\n${BOT_PROACTIVE_NOTE}`
       : null
   }
 

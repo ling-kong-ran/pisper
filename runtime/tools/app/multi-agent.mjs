@@ -16,6 +16,7 @@ import {
   SPAWN_AGENT,
   UPDATE_TEAM_TASK,
   WAIT_AGENT,
+  agentReportNote,
   interruptResultText,
   spawnAgentDescription,
   spawnResultText,
@@ -136,7 +137,10 @@ function compactAgent(agent) {
     if (Number.isFinite(idleMs) && idleMs >= 30_000) idle = `, idle ${(idleMs / 1000).toFixed(0)}s`
   }
   const output = agent.output ? `\n${agent.output}` : agent.error ? `\nError: ${agent.error}` : ''
-  return `${agent.canonicalName} · ${agent.status}${elapsed}${idle}${output}`
+  // 写在结果前面：结果本身可能长到把结尾截掉。
+  const report =
+    agent.outputTruncated && agent.outputFile ? `\n${agentReportNote(agent.outputFile)}` : ''
+  return `${agent.canonicalName} · ${agent.status}${elapsed}${idle}${report}${output}`
 }
 
 function compactAgents(agents) {

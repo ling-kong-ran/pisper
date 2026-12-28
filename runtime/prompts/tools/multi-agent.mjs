@@ -91,6 +91,9 @@ export const AGENT_TARGET = Object.freeze({
 export const AGENT_SUMMARY_TRUNCATED =
   '\n\n[Agent summary truncated to the Pisper tool-output limit.]'
 
+/** @param {string} path */
+export const agentReportNote = (path) => `[Output below is cut. Full output: ${path}]`
+
 const TIERS = ['fast', 'standard', 'strong']
 
 /**

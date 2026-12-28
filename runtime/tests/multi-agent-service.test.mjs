@@ -524,7 +524,8 @@ test('Agent output is UTF-8 safe and bounded to the Pisper tool-output limit', a
   assert.equal(completed.outputTruncated, true)
   assert.match(completed.output, /Pisper tool-output limit/)
   assert.doesNotMatch(completed.output, /Pi tool-output limit/)
-  assert.equal(completed.fullOutput, completed.output)
+  // 截断只影响交给模型的那份，原文留着（写报告、Bot 复盘用）。
+  assert.equal(completed.fullOutput, largeOutput)
 })
 
 test('terminal Agent sessions and callbacks are released after the follow-up retention window', async () => {
