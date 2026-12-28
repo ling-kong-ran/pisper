@@ -72,7 +72,15 @@ export const stripBom = textUtils.splitBom
 export const convertToLlm = messages.convertToLlm
 // 与引擎解析 SKILL.md 同一套 YAML frontmatter 规则，子代理定义文件沿用。
 export const parseFrontmatter = frontmatter.parseFrontmatter
-export const resolveReadPathAsync = pathUtils.resolveReadPathAsync
+// Pi 1.12 起移除了 resolveReadPathAsync，改由 readCandidates + findExisting / localEntry 异步查找；
+// 这里保留兼容导出，供移动端 read 与调用方沿用。
+export const resolveReadPathAsync =
+  pathUtils.resolveReadPathAsync ??
+  (async (filePath, cwd, signal) => {
+    const candidates = pathUtils.readCandidates(filePath, cwd)
+    const lookup = await pathUtils.findExisting(candidates, pathUtils.localEntry, signal)
+    return lookup.candidate.absolutePath
+  })
 export const resolveToCwd = pathUtils.resolveToCwd
 
 // 惰性加载的引擎子模块：每个都只在首次调用时 import，减少启动开销。
@@ -255,7 +263,7 @@ export async function createCompressedReadTool(
       ...defaultTool,
       async execute(toolCallId, args, signal, onUpdate, context) {
         if (signal?.aborted) throw new Error('Operation aborted')
-        const filePath = await resolveReadPathAsync(args.path, cwd)
+        const filePath = await resolveReadPathAsync(args.path, cwd, signal)
         await fsAccess(filePath, constants.R_OK)
         const mimeType = await detectSupportedImageMimeTypeFromFile(filePath)
         if (!mimeType) {
