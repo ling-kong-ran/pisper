@@ -349,6 +349,8 @@ test('desktop sessions activate codemode on demand (MCP/custom), expose saved_ou
   assert.equal(plainTools.includes('saved_output'), true)
   assert.equal(plainTools.includes('spawn_agent'), true)
   assert.equal(plainTools.includes('wait_agent'), false)
+  // 没有 codemode 就没有脚本，也就不注册脚本里的等待。
+  assert.equal(plain.session.getToolDefinition('sleep'), undefined)
 
   // 会话连了 MCP 工具时，默认 full 模式按场景自动激活 codemode。
   const originalCreateMcpTools = runtime.mcp.createToolDefinitions.bind(runtime.mcp)
@@ -365,6 +367,11 @@ test('desktop sessions activate codemode on demand (MCP/custom), expose saved_ou
   ]
   const mcpSession = await runtime.getOrCreateSession((await runtime.createSession('With MCP')).id)
   assert.equal(mcpSession.session.getActiveToolNames().includes('codemode'), true)
+  // sleep 只有脚本调得到：不声明给模型，也不会被 discover_tools 搜出来。
+  assert.equal(mcpSession.session.getActiveToolNames().includes('sleep'), false)
+  assert.equal(mcpSession.session.getCallableToolNames().includes('sleep'), true)
+  assert.equal(mcpSession.session.getCallableToolNames().includes('spawn_agent'), true)
+  assert.equal(runtime.optionalToolNames(mcpSession).includes('sleep'), false)
   runtime.mcp.createToolDefinitions = originalCreateMcpTools
 
   // custom 模式显式勾选 codemode 照常启用，并挂载嵌套调用审批钩子。

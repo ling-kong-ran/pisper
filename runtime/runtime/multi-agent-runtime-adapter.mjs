@@ -9,6 +9,7 @@ import { createTeamMemberTools, TEAM_MEMBER_TOOL_NAMES } from '../tools/app/mult
 import { localDayKey } from './conversation-memory-capture.mjs'
 import { normalizeSubagentTier } from '../services/agent-profiles.mjs'
 import { SAVED_OUTPUT_TOOL_NAME } from '../tools/app/saved-output.mjs'
+import { SCRIPT_SLEEP_TOOL_NAME } from '../tools/app/script-sleep.mjs'
 
 const MAX_TEAM_SCRIPT_BYTES = 256 * 1024
 const MAX_WORKFLOW_RESULT_BYTES = 1024 * 1024
@@ -706,6 +707,8 @@ export function createMultiAgentRuntime({
           ...(teamWorkflows.isActive(sessionId) ? TEAM_MEMBER_TOOL_NAMES : []),
           // 只读自己存档的大块工具输出，任何工具范围都给：不给的话存档提示是条死路。
           SAVED_OUTPUT_TOOL_NAME,
+          // 有 codemode 的子代理，脚本里同样能等。
+          ...(inheritedTools.includes('codemode') ? [SCRIPT_SLEEP_TOOL_NAME] : []),
         ],
         createCustomTools: async ({ id }) => {
           const childBashTool =

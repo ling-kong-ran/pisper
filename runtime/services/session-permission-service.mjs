@@ -36,6 +36,8 @@ const TOOL_RISKS = new Map([
   ['run_team_workflow', 'medium'],
   ['send_team_message', 'low'],
   ['list_team_members', 'low'],
+  // codemode 脚本里的等待，不读不写。
+  ['sleep', 'low'],
 ])
 // 旧插件清单里的风险可能还是中文“中风险 / 高风险”，用正则一并认。
 const SENSITIVE_RISK = /^(?:medium|high|中风险|高风险)$/

@@ -147,6 +147,7 @@ import { createPisperBashTool } from '../tools/host-bash.mjs'
 import { pisperToolOutputBudgetExtension } from '../tools/tool-output-budget.mjs'
 import { ToolOutputStore, savedOutputIdIn } from '../services/tool-output-store.mjs'
 import { createSavedOutputTool, SAVED_OUTPUT_TOOL_NAME } from '../tools/app/saved-output.mjs'
+import { createScriptSleepTool, SCRIPT_SLEEP_TOOL_NAME } from '../tools/app/script-sleep.mjs'
 import { SshMachineService } from '../services/ssh-machine-service.mjs'
 import {
   hotToolNames,
@@ -555,7 +556,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
           return this.settingsManager
         return SettingsManager.create(skillsCwd, this.dataDir)
       },
-      // codemode 在桌面端默认随 full 预设启用，插件页也可单独关闭；移动端因 capability 不具备自动不装。
+      // codemode 在桌面端按场景自动激活（连了 MCP 或没有 bash），也可在插件页 custom 模式勾选；移动端因 capability 不具备自动不装。
       // codemode 必须在 pisperPromptExtension 之前注册：它先向 systemPromptOptions.sections 写入
       // codemode 小节，随后 pisperPromptExtension 再统一渲染并返回最终 systemPrompt，保证转录与请求一致。
       // Pi 的内置 mcp / tool-search 刻意不装：MCP 与按需工具由 McpService 和 discover_tools 负责。
@@ -2144,6 +2145,11 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         ...pluginTools.map((tool) => tool.name),
       ]),
     ].sort((left, right) => left.localeCompare(right))
+    // 脚本里的等待：跟着 codemode 一起给，没有 codemode 的会话不注册；插件已有同名工具时让给插件。
+    const scriptTools =
+      baseToolNames.includes('codemode') && !baseToolNames.includes(SCRIPT_SLEEP_TOOL_NAME)
+        ? [createScriptSleepTool()]
+        : []
     const promotedToolNames = mergePromotedToolNames({
       availableToolNames: [
         ...baseToolNames,
@@ -2377,6 +2383,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
             ...createInheritedCustomTools(childBashTool),
             // 子代理没有 call_tool：存档的大块输出直接用它取回，读的是子代理自己存的那份。
             createSavedOutputTool({ store: this.toolOutputs, sessionId: runtimeSessionId }),
+            ...scriptTools,
           ],
           waitAgent: (timeoutMs, target) =>
             waitForAgentMailbox(this.multiAgents, runtimeSession.sessionId, timeoutMs, target),
@@ -2513,6 +2520,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         TOOL_DISCOVERY_NAME,
         TOOL_GATEWAY_NAME,
         SAVED_OUTPUT_TOOL_NAME,
+        ...scriptTools.map((tool) => tool.name),
         ...(this.capabilities.features.goals ? GOAL_TOOL_NAMES : []),
         ...(this.capabilities.features.plans ? PLAN_ALL_TOOL_NAMES : []),
         ...(this.capabilities.features.multiAgent ? MULTI_AGENT_TOOL_NAMES : []),
@@ -2533,6 +2541,7 @@ export class AgentRuntimeService extends AgentRuntimeFacade {
         ...botTools,
         ...coordinationTools,
         ...savedOutputTools,
+        ...scriptTools,
       ],
     })
     markRunStage('rt.agentSession')

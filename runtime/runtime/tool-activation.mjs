@@ -10,6 +10,7 @@ import {
 import { GOAL_TOOL_NAMES } from '../tools/app/goal.mjs'
 import { ASK_USER_TOOL_NAME } from '../tools/app/ask-user.mjs'
 import { SAVED_OUTPUT_TOOL_NAME } from '../tools/app/saved-output.mjs'
+import { SCRIPT_SLEEP_TOOL_NAME } from '../tools/app/script-sleep.mjs'
 import { SCHEDULE_TOOL_NAMES } from '../tools/app/schedules.mjs'
 import { WORKFLOW_TOOL_NAMES } from '../tools/app/workflows.mjs'
 import { PLAN_ALL_TOOL_NAMES, PLAN_COMPATIBILITY_TOOL_NAMES } from '../tools/app/plan.mjs'
@@ -19,12 +20,13 @@ import { BOT_CONVERSATION_TOOL_NAMES } from '../tools/app/bot-conversation-tool-
 import { selectedToolNames } from '../tools/tool-activation.mjs'
 import { applyPisperSystemPrompt } from '../prompts/pisper-system-prompt.mjs'
 
-// 限定了工具范围的运行（Bot 的 tools）也始终保留的基础设施：发现与网关本身、存档回读、计划、目标与提问。
+// 限定了工具范围的运行（Bot 的 tools）也始终保留的基础设施：发现与网关本身、存档回读、脚本里的等待、计划、目标与提问。
 // 网关只是入口，真正要调用的工具仍按范围检查。
 const SCOPE_INFRA_TOOL_NAMES = [
   TOOL_DISCOVERY_NAME,
   TOOL_GATEWAY_NAME,
   SAVED_OUTPUT_TOOL_NAME,
+  SCRIPT_SLEEP_TOOL_NAME,
   ...PLAN_ALL_TOOL_NAMES,
   ...GOAL_TOOL_NAMES,
   ASK_USER_TOOL_NAME,
@@ -91,7 +93,10 @@ export class ToolActivation {
     const isBlocked = runToolBlocker(value)
     return [
       ...(value?.baseToolNames || []),
-      ...(value?.session?.getAllTools?.() || []).map((tool) => tool.name),
+      // 只有脚本调得到的工具不算可选工具：搜出来了模型也没法直接用。
+      ...(value?.session?.getAllTools?.() || [])
+        .filter((tool) => tool.exposure !== 'codemode')
+        .map((tool) => tool.name),
       ...PLAN_COMPATIBILITY_TOOL_NAMES,
       ...MULTI_AGENT_TOOL_NAMES,
     ].filter((name) => !isBlocked(name))

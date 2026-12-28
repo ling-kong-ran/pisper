@@ -82,7 +82,23 @@ export async function createAgentSession(options) {
   // 父会话和子 Agent 都从这里创建；输出上限续跑必须装在引擎会话上，prompt 循环才会继续。
   installOutputLimitContinuation(created?.session)
   installNestedToolCallHooks(created?.session)
+  hideScriptOnlyTools(created?.session)
   return created
+}
+
+// Pi 会激活 tools 里点名的每个工具，不看 exposure；只给 codemode 脚本用的工具不该声明给模型，这里摘掉。
+// 不激活也照样能从脚本里调。主会话随后会自己选工具，子代理不会，所以放在两者共用的入口。
+function hideScriptOnlyTools(session) {
+  if (typeof session?.getAllTools !== 'function') return
+  const scriptOnly = new Set(
+    session
+      .getAllTools()
+      .filter((tool) => tool.exposure === 'codemode')
+      .map((tool) => tool.name),
+  )
+  const active = session.getActiveToolNames()
+  if (active.some((name) => scriptOnly.has(name)))
+    session.setActiveToolsByName(active.filter((name) => !scriptOnly.has(name)))
 }
 
 // codemode 扩展按需加载：装配扩展时才 import，脚本沙箱（worker + QuickJS）在首次调用时才启动。
