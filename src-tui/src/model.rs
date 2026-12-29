@@ -321,7 +321,7 @@ impl SessionUsage {
                 .saturating_add(self.cache_read)
                 .saturating_add(self.cache_write)
         };
-        (prompt_tokens > 0).then(|| (self.cache_read as f64 / prompt_tokens as f64) * 100.0)
+        (prompt_tokens > 0).then_some((self.cache_read as f64 / prompt_tokens as f64) * 100.0)
     }
 }
 
