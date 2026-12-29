@@ -1,6 +1,6 @@
 {
   "name": "pisper",
-  "version": "0.6.53",
+  "version": "0.6.54",
   "private": true,
   "description": "Pisper CLI.",
   "license": "MIT",
@@ -42,7 +42,7 @@
   },
   "pisper": {
     "repository": "ling-kong-ran/pisper",
-    "tuiVersion": "0.6.30",
+    "tuiVersion": "0.6.31",
     "runtimeVersion": "0.6.51"
   }
 }
